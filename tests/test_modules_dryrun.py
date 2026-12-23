@@ -75,6 +75,8 @@ class DryRunSafetyTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.bus.shutdown()
+        import logging
+        logging.shutdown()
         self.tmp.cleanup()
 
     def ctx(self, dry_run: bool) -> Context:

@@ -18,6 +18,13 @@ def main() -> int:
         if relaunch_as_admin():
             return 0  # повышенный экземпляр запущен, этот завершаем
 
+    try:
+        import customtkinter as ctk
+
+        ctk.deactivate_automatic_dpi_awareness()
+    except Exception:
+        pass
+
     from pcoptimizer.gui.app import run_app
 
     return run_app(admin=is_admin())
