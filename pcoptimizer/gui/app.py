@@ -783,6 +783,7 @@ class App(ctk.CTk):
         self.tweaks_tree.tag_configure("safe", foreground=TWEAK_LEVEL_META["safe"]["color"])
         self.tweaks_tree.tag_configure("moderate", foreground=TWEAK_LEVEL_META["moderate"]["color"])
         self.tweaks_tree.tag_configure("aggressive", foreground=TWEAK_LEVEL_META["aggressive"]["color"])
+        self.tweaks_tree.tag_configure("extreme", foreground=TWEAK_LEVEL_META["extreme"]["color"])
 
         self.tweaks_tree.bind("<<TreeviewSelect>>", self._on_tweak_select)
         self.tweaks_tree.bind("<ButtonRelease-1>", self._on_tweak_click)
@@ -1915,9 +1916,10 @@ class App(ctk.CTk):
         safe_n = sum(1 for t in PERF_TWEAKS if t.id in self._tweak_selected and t.level == "safe")
         mod_n = sum(1 for t in PERF_TWEAKS if t.id in self._tweak_selected and t.level == "moderate")
         agg_n = sum(1 for t in PERF_TWEAKS if t.id in self._tweak_selected and t.level == "aggressive")
+        ext_n = sum(1 for t in PERF_TWEAKS if t.id in self._tweak_selected and t.level == "extreme")
         desc = PRESET_DESCRIPTIONS.get(preset, "")
         self.tweak_summary_label.configure(
-            text=f"Выбрано: {selected} из {total}  (безоп.: {safe_n}, умерен.: {mod_n}, агрес.: {agg_n})  •  {desc}"
+            text=f"Выбрано: {selected}/{total} (безоп.: {safe_n}, умерен.: {mod_n}, агрес.: {agg_n}, экстр.: {ext_n}) • {desc}"
         )
 
     def _update_tweak_detail(self, tweak_id: Optional[str]) -> None:
@@ -2037,15 +2039,24 @@ class App(ctk.CTk):
             return
         if not dry:
             agg_count = sum(1 for tid in selected if PERF_TWEAKS_BY_ID[tid].level == "aggressive")
-            agg_note = f"\nВнимание: выбрано агрессивных твиков: {agg_count}." if agg_count else ""
+            ext_count = sum(1 for tid in selected if PERF_TWEAKS_BY_ID[tid].level == "extreme")
+            warn_parts: list[str] = []
+            if agg_count:
+                warn_parts.append(f"• Агрессивных твиков: {agg_count}")
+            if ext_count:
+                warn_parts.append(
+                    f"• ЭКСТРЕМАЛЬНЫХ твиков: {ext_count} (отключают VBS/HVCI изоляцию ядра, "
+                    "митигации Spectre/Meltdown и энергосбережение GPU/NIC)"
+                )
+            warn_note = ("\n\nВнимание:\n" + "\n".join(warn_parts)) if warn_parts else ""
             restore_note = (
-                "Перед началом будет создана точка восстановления, а исходные значения "
-                "сохранены в optimization_backup.json."
+                "Перед началом будет создана точка восстановления, а все исходные значения "
+                "сохранены в optimization_backup.json для полного отката."
             )
             if not messagebox.askyesno(
                 "Подтверждение оптимизации",
                 f"Профиль: {self.tweak_preset_var.get()}\n"
-                f"Будет применено твиков: {len(selected)}.{agg_note}\n\n"
+                f"Будет применено твиков: {len(selected)}.{warn_note}\n\n"
                 f"{restore_note}\n\nПродолжить?",
                 icon="warning",
             ):
