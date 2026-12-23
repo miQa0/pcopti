@@ -16,36 +16,50 @@ from ..core.tweaks_backup import (
     TweaksBackup,
     duplicate_power_scheme,
     get_active_power_scheme,
+    get_bcd_dynamic_tick_disabled,
+    get_hibernation_enabled,
+    get_memory_compression_enabled,
     get_power_setting_index,
     get_tcp_autotuning,
+    get_teredo_disabled,
     list_active_tcp_interfaces,
+    list_class_subkeys,
+    list_pci_high_speed_devices,
     list_power_schemes,
     query_service_state,
     read_reg_value,
     restore_defaults as _restore_defaults,
     set_active_power_scheme,
+    set_bcd_dynamic_tick_disabled,
+    set_hibernation_enabled,
+    set_memory_compression_enabled,
     set_power_setting_index,
     set_service_state,
     set_tcp_autotuning,
+    set_teredo_disabled,
     write_reg_value,
 )
 from .base import BaseModule, Context, ModuleResult
 
-# GUID встроенных схем и параметров питания Windows
 ULTIMATE_PERF_GUID = "e9a42b02-d5df-448d-aa00-03f14749eb61"
 SUB_PCIEXPRESS = "501a4d13-42af-4429-9fd1-a8218c268e20"
 SET_PCIE_ASPM = "ee12f906-d277-404b-b6da-e5fa1a576df5"
 SUB_USB = "2a737441-1930-4402-8d77-b2bebba308a3"
 SET_USB_SUSPEND = "48e6b7a6-50f5-4782-a5d4-53bb8f07e226"
 
+GPU_CLASS_GUID = "{4d36e968-e325-11ce-bfc1-08002be10318}"
+NET_CLASS_GUID = "{4d36e972-e325-11ce-bfc1-08002be10318}"
+
 LEVEL_SAFE = "safe"
 LEVEL_MODERATE = "moderate"
 LEVEL_AGGRESSIVE = "aggressive"
+LEVEL_EXTREME = "extreme"
 
 LEVEL_META: dict[str, dict[str, str]] = {
-    LEVEL_SAFE: {"label": "Безопасно", "color": "#22c55e"},
-    LEVEL_MODERATE: {"label": "Умеренно", "color": "#f59e0b"},
-    LEVEL_AGGRESSIVE: {"label": "Агрессивно", "color": "#ef4444"},
+    LEVEL_SAFE: {"label": "Безопасно", "color": "#10B981"},
+    LEVEL_MODERATE: {"label": "Умеренно", "color": "#F59E0B"},
+    LEVEL_AGGRESSIVE: {"label": "Агрессивно", "color": "#F97316"},
+    LEVEL_EXTREME: {"label": "Экстремально", "color": "#F43F5E"},
 }
 
 CATEGORIES: tuple[tuple[str, str], ...] = (
@@ -64,10 +78,10 @@ STATUS_LABELS: dict[str, str] = {
 }
 
 STATUS_COLORS: dict[str, str] = {
-    "applied": "#22c55e",
-    "default": "#8b93a7",
-    "partial": "#f59e0b",
-    "unknown": "#6b7280",
+    "applied": "#10B981",
+    "default": "#9A92B8",
+    "partial": "#F59E0B",
+    "unknown": "#6D658A",
 }
 
 
@@ -101,7 +115,6 @@ def purge_standby_list() -> tuple[bool, str]:
     if not IS_WINDOWS:
         return False, "Не Windows"
     try:
-        # SystemMemoryListInformation = 80, MemoryPurgeStandbyList = 4
         ntdll = ctypes.windll.ntdll  # type: ignore[attr-defined]
         cmd = ctypes.c_int(4)
         status = ntdll.NtSetSystemInformation(80, ctypes.byref(cmd), ctypes.sizeof(cmd))
@@ -141,7 +154,7 @@ class TweakSpec:
     category: str
     title: str
     description: str
-    risk: str  # safe | moderate | aggressive
+    risk: str  # safe | moderate | aggressive | extreme
     requires_reboot: bool = False
     registry: tuple[RegChange, ...] = ()
     services: tuple[str, ...] = ()
@@ -149,7 +162,6 @@ class TweakSpec:
 
     @property
     def level(self) -> str:
-        """Алиас для совместимости с GUI."""
         return self.risk
 
     def is_applied(self) -> bool:
@@ -253,6 +265,66 @@ TWEAKS: tuple[TweakSpec, ...] = (
         description="Запрещает выборочное отключение USB-портов через powercfg для стабильной периферии.",
         risk=LEVEL_AGGRESSIVE,
         special="usb_suspend",
+    ),
+    TweakSpec(
+        id="msi_mode_gpu_nvme",
+        category="cpu_kernel",
+        title="[EXTREME] MSI-режим прерываний + High Priority для GPU и NVMe",
+        description=(
+            "Переводит контроллеры видеокарты и NVMe/AHCI на прямые аппаратные прерывания "
+            "Message Signaled Interrupts (MSISupported=1, DevicePriority=3). Снижает DPC-латентность."
+        ),
+        risk=LEVEL_EXTREME,
+        requires_reboot=True,
+        special="msi_mode",
+    ),
+    TweakSpec(
+        id="kernel_timer_dynamictick_off",
+        category="cpu_kernel",
+        title="[EXTREME] Таймер ядра 0.5 мс + отключение Dynamic Tick",
+        description=(
+            "Устанавливает GlobalTimerResolutionRequests=1 и отключает динамические тики ядра "
+            "(bcdedit /set disabledynamictick yes) для максимально ровного фреймтайма."
+        ),
+        risk=LEVEL_EXTREME,
+        requires_reboot=True,
+        registry=(
+            RegChange(
+                "HKLM",
+                r"SYSTEM\CurrentControlSet\Control\Session Manager\kernel",
+                "GlobalTimerResolutionRequests",
+                1,
+                "REG_DWORD",
+            ),
+        ),
+        special="dynamic_tick",
+    ),
+    TweakSpec(
+        id="cpu_mitigations_off",
+        category="cpu_kernel",
+        title="[EXTREME] Отключение митигаций Spectre/Meltdown CPU",
+        description=(
+            "Устанавливает FeatureSettingsOverride=3 и FeatureSettingsOverrideMask=3. "
+            "Ускоряет системные вызовы и дисковый I/O, но отключает аппаратные заплатки безопасности CPU."
+        ),
+        risk=LEVEL_EXTREME,
+        requires_reboot=True,
+        registry=(
+            RegChange(
+                "HKLM",
+                r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management",
+                "FeatureSettingsOverride",
+                3,
+                "REG_DWORD",
+            ),
+            RegChange(
+                "HKLM",
+                r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management",
+                "FeatureSettingsOverrideMask",
+                3,
+                "REG_DWORD",
+            ),
+        ),
     ),
     # ===================================================== 2. GPU & Gaming
     TweakSpec(
@@ -362,6 +434,52 @@ TWEAKS: tuple[TweakSpec, ...] = (
         ),
     ),
     TweakSpec(
+        id="gpu_pstate_power_saving_off",
+        category="gpu_gaming",
+        title="[EXTREME] Отключение энергосбережения GPU и P-State задержек",
+        description=(
+            "Отключает динамический сброс частот NVIDIA/AMD (DisableDynamicPstate=1, EnableUlps=0) "
+            "в ветке видеодрайвера. Убирает просадки FPS в лёгких сценах."
+        ),
+        risk=LEVEL_EXTREME,
+        requires_reboot=True,
+        special="gpu_pstate",
+    ),
+    TweakSpec(
+        id="csrss_dwm_realtime_priority",
+        category="gpu_gaming",
+        title="[EXTREME] Высокий приоритет ввода/окон (csrss.exe / dwm.exe)",
+        description=(
+            "Фиксирует высокий приоритет CPU и I/O для подсистемы клиент-сервер Windows (csrss.exe) "
+            "и композитора окон (dwm.exe) через Image File Execution Options."
+        ),
+        risk=LEVEL_EXTREME,
+        requires_reboot=True,
+        registry=(
+            RegChange(
+                "HKLM",
+                r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\csrss.exe\PerfOptions",
+                "CpuPriorityClass",
+                3,
+                "REG_DWORD",
+            ),
+            RegChange(
+                "HKLM",
+                r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\csrss.exe\PerfOptions",
+                "IoPriority",
+                3,
+                "REG_DWORD",
+            ),
+            RegChange(
+                "HKLM",
+                r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\dwm.exe\PerfOptions",
+                "CpuPriorityClass",
+                3,
+                "REG_DWORD",
+            ),
+        ),
+    ),
+    TweakSpec(
         id="shader_cache_clean",
         category="gpu_gaming",
         title="Очистка кэша шейдеров (DirectX / NVIDIA / AMD)",
@@ -433,6 +551,56 @@ TWEAKS: tuple[TweakSpec, ...] = (
         risk=LEVEL_AGGRESSIVE,
         services=("SysMain", "WSearch"),
     ),
+    TweakSpec(
+        id="memory_compression_off",
+        category="memory_storage",
+        title="[EXTREME] Отключение сжатия памяти Windows (Memory Compression)",
+        description=(
+            "Выполняет Disable-MMAgent -MemoryCompression. Освобождает ядра CPU от сжатия страниц ОЗУ "
+            "в реальном времени (оптимально при 16+ ГБ ОЗУ)."
+        ),
+        risk=LEVEL_EXTREME,
+        requires_reboot=True,
+        special="memory_compression",
+    ),
+    TweakSpec(
+        id="prefetcher_superfetch_off",
+        category="memory_storage",
+        title="[EXTREME] Отключение Prefetcher & Superfetch в ядре",
+        description=(
+            "Устанавливает EnablePrefetcher=0 и EnableSuperfetch=0 в PrefetchParameters. "
+            "Убирает фоновое упреждающее кэширование на быстрых NVMe SSD."
+        ),
+        risk=LEVEL_EXTREME,
+        requires_reboot=True,
+        registry=(
+            RegChange(
+                "HKLM",
+                r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters",
+                "EnablePrefetcher",
+                0,
+                "REG_DWORD",
+            ),
+            RegChange(
+                "HKLM",
+                r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters",
+                "EnableSuperfetch",
+                0,
+                "REG_DWORD",
+            ),
+        ),
+    ),
+    TweakSpec(
+        id="hibernation_off",
+        category="memory_storage",
+        title="[EXTREME] Отключение гибернации и файла hiberfil.sys",
+        description=(
+            "Выполняет powercfg /h off. Освобождает 6–16 ГБ на системном диске C: "
+            "и отключает гибридный спящий режим."
+        ),
+        risk=LEVEL_EXTREME,
+        special="hibernation",
+    ),
     # ===================================================== 4. Input & UI
     TweakSpec(
         id="input_data_queues",
@@ -500,14 +668,54 @@ TWEAKS: tuple[TweakSpec, ...] = (
         risk=LEVEL_SAFE,
         services=("DiagTrack", "dmwappushservice", "MapsBroker", "WerSvc"),
     ),
+    TweakSpec(
+        id="vbs_hvci_off",
+        category="input_ui",
+        title="[EXTREME] Отключение VBS и HVCI (Изоляция ядра / Целостность памяти)",
+        description=(
+            "Отключает EnableVirtualizationBasedSecurity и HypervisorEnforcedCodeIntegrity. "
+            "Возвращает 5–15% FPS в Windows 11 (может требоваться включить обратно для FACEIT/Vanguard)."
+        ),
+        risk=LEVEL_EXTREME,
+        requires_reboot=True,
+        registry=(
+            RegChange(
+                "HKLM",
+                r"SYSTEM\CurrentControlSet\Control\DeviceGuard",
+                "EnableVirtualizationBasedSecurity",
+                0,
+                "REG_DWORD",
+            ),
+            RegChange(
+                "HKLM",
+                r"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity",
+                "Enabled",
+                0,
+                "REG_DWORD",
+            ),
+        ),
+    ),
+    TweakSpec(
+        id="mouse_raw_1to1_off_accel",
+        category="input_ui",
+        title="[EXTREME] Честный 1:1 Raw-ввод мыши (отключение акселерации)",
+        description=(
+            "Обнуляет MouseSpeed, MouseThreshold1 и MouseThreshold2 в Control Panel\\Mouse "
+            "для точного прицеливания без программного ускорения курсора."
+        ),
+        risk=LEVEL_EXTREME,
+        registry=(
+            RegChange("HKCU", r"Control Panel\Mouse", "MouseSpeed", "0", "REG_SZ"),
+            RegChange("HKCU", r"Control Panel\Mouse", "MouseThreshold1", "0", "REG_SZ"),
+            RegChange("HKCU", r"Control Panel\Mouse", "MouseThreshold2", "0", "REG_SZ"),
+        ),
+    ),
     # ===================================================== 5. Network
     TweakSpec(
         id="tcp_nagle_off",
         category="network",
         title="Отключение алгоритма Нейгла (TCPNoDelay=1, TcpAckFrequency=1, TcpDelAckTicks=0)",
-        description=(
-            "Применяется ко всем активным сетевым интерфейсам в реестре для снижения пинга в онлайн-играх."
-        ),
+        description="Применяется ко всем активным сетевым интерфейсам в реестре для снижения пинга в онлайн-играх.",
         risk=LEVEL_MODERATE,
         requires_reboot=True,
         special="tcp_nagle",
@@ -539,6 +747,34 @@ TWEAKS: tuple[TweakSpec, ...] = (
             ),
         ),
     ),
+    TweakSpec(
+        id="qos_nic_powersave_teredo_off",
+        category="network",
+        title="[EXTREME] Снятие резерва QoS + отключение энергосбережения NIC и Teredo",
+        description=(
+            "Устанавливает NonBestEffortLimit=0 (QoS), отключает LLMNR (EnableMulticast=0), "
+            "Teredo и GreenEthernet/EEE на сетевых картах для минимального джиттера пинга."
+        ),
+        risk=LEVEL_EXTREME,
+        requires_reboot=True,
+        registry=(
+            RegChange(
+                "HKLM",
+                r"SOFTWARE\Policies\Microsoft\Windows\Psched",
+                "NonBestEffortLimit",
+                0,
+                "REG_DWORD",
+            ),
+            RegChange(
+                "HKLM",
+                r"SOFTWARE\Policies\Microsoft\Windows NT\DNSClient",
+                "EnableMulticast",
+                0,
+                "REG_DWORD",
+            ),
+        ),
+        special="nic_extreme",
+    ),
 )
 
 TWEAKS_BY_ID: dict[str, TweakSpec] = {t.id: t for t in TWEAKS}
@@ -546,32 +782,36 @@ TWEAKS_BY_ID: dict[str, TweakSpec] = {t.id: t for t in TWEAKS}
 PRESET_LIGHT = "Лёгкий"
 PRESET_BALANCED = "Сбалансированный"
 PRESET_MAX = "Максимальный"
+PRESET_EXTREME = "Экстремальный"
 PRESET_CUSTOM = "Свой"
-PRESET_NAMES: tuple[str, ...] = (PRESET_LIGHT, PRESET_BALANCED, PRESET_MAX, PRESET_CUSTOM)
+PRESET_NAMES: tuple[str, ...] = (PRESET_LIGHT, PRESET_BALANCED, PRESET_MAX, PRESET_EXTREME, PRESET_CUSTOM)
 
 PRESET_DESCRIPTIONS: dict[str, str] = {
     PRESET_LIGHT: "Только безопасные твики (safe).",
     PRESET_BALANCED: "Игры + работа (safe + moderate).",
-    PRESET_MAX: "Макс. FPS (все твики, включая aggressive).",
+    PRESET_MAX: "Макс. FPS без отключения защиты ядра (safe + moderate + aggressive).",
+    PRESET_EXTREME: "Ультра-режим: все 34 твика, MSI-режим, отключение VBS/HVCI, Spectre/Meltdown и энергосбережения.",
     PRESET_CUSTOM: "Пользовательский набор параметров (изменён вручную).",
 }
 
 PROFILES: dict[str, frozenset[str]] = {
     "light": frozenset(t.id for t in TWEAKS if t.risk == LEVEL_SAFE),
     "balanced": frozenset(t.id for t in TWEAKS if t.risk in (LEVEL_SAFE, LEVEL_MODERATE)),
-    "maximum": frozenset(t.id for t in TWEAKS),
+    "maximum": frozenset(t.id for t in TWEAKS if t.risk in (LEVEL_SAFE, LEVEL_MODERATE, LEVEL_AGGRESSIVE)),
+    "extreme": frozenset(t.id for t in TWEAKS),
 }
 
 PRESETS: dict[str, frozenset[str]] = {
     PRESET_LIGHT: PROFILES["light"],
     PRESET_BALANCED: PROFILES["balanced"],
     PRESET_MAX: PROFILES["maximum"],
+    PRESET_EXTREME: PROFILES["extreme"],
 }
 
 
 def preset_for_selection(selected_ids: set[str] | frozenset[str]) -> str:
     frozen = frozenset(selected_ids)
-    for name in (PRESET_LIGHT, PRESET_BALANCED, PRESET_MAX):
+    for name in (PRESET_LIGHT, PRESET_BALANCED, PRESET_MAX, PRESET_EXTREME):
         if frozen == PRESETS[name]:
             return name
     return PRESET_CUSTOM
@@ -592,9 +832,11 @@ def _values_equal(actual: Any, expected: Any, type_name: str) -> bool:
 def _find_ultimate_scheme() -> Optional[dict[str, Any]]:
     for scheme in list_power_schemes():
         name_low = scheme.get("name", "").lower()
-        if ("ultimate performance" in name_low
-                or "максимальная производительность" in name_low
-                or scheme.get("guid") == ULTIMATE_PERF_GUID):
+        if (
+            "ultimate performance" in name_low
+            or "максимальная производительность" in name_low
+            or scheme.get("guid") == ULTIMATE_PERF_GUID
+        ):
             return scheme
     return None
 
@@ -661,6 +903,41 @@ def check_tweak_status(tweak: TweakSpec) -> str:
         if level is None:
             return "unknown"
         checks.append(level == "normal")
+    elif tweak.special == "msi_mode":
+        devs = list_pci_high_speed_devices()
+        if not devs:
+            return "unknown"
+        for d in devs:
+            msi_path = f"{d}\\Device Parameters\\Interrupt Management\\MessageSignaledInterruptProperties"
+            ex, val, _ = read_reg_value("HKLM", msi_path, "MSISupported")
+            checks.append(ex and _values_equal(val, 1, "REG_DWORD"))
+    elif tweak.special == "dynamic_tick":
+        dt = get_bcd_dynamic_tick_disabled()
+        if dt is None:
+            return "unknown"
+        checks.append(dt)
+    elif tweak.special == "gpu_pstate":
+        gpus = list_class_subkeys(GPU_CLASS_GUID)
+        if not gpus:
+            return "unknown"
+        for g in gpus:
+            ex1, v1, _ = read_reg_value("HKLM", g, "DisableDynamicPstate")
+            ex2, v2, _ = read_reg_value("HKLM", g, "EnableUlps")
+            checks.append((ex1 and _values_equal(v1, 1, "REG_DWORD")) or (ex2 and _values_equal(v2, 0, "REG_DWORD")))
+    elif tweak.special == "memory_compression":
+        mc = get_memory_compression_enabled()
+        if mc is None:
+            return "unknown"
+        checks.append(not mc)
+    elif tweak.special == "hibernation":
+        hib = get_hibernation_enabled()
+        if hib is None:
+            return "unknown"
+        checks.append(not hib)
+    elif tweak.special == "nic_extreme":
+        teredo_off = get_teredo_disabled()
+        if teredo_off is not None:
+            checks.append(teredo_off)
     elif tweak.special in ("shader_cache_clean", "purge_standby"):
         return "unknown"
 
@@ -848,7 +1125,10 @@ def _apply_special(tweak: TweakSpec, backup: TweaksBackup, ctx: Context) -> tupl
         ifaces = list_active_tcp_interfaces()
         if not ifaces:
             if ctx.dry_run:
-                ctx.log("   [Симуляция] TCPNoDelay=1, TcpAckFrequency=1, TcpDelAckTicks=0 для активных интерфейсов", Level.CMD)
+                ctx.log(
+                    "   [Симуляция] TCPNoDelay=1, TcpAckFrequency=1, TcpDelAckTicks=0 для активных интерфейсов",
+                    Level.CMD,
+                )
                 return 1, 0
             ctx.log("   Активные сетевые интерфейсы с IP не найдены.", Level.WARN)
             return 0, 1
@@ -886,6 +1166,124 @@ def _apply_special(tweak: TweakSpec, backup: TweaksBackup, ctx: Context) -> tupl
                 fails += 1
                 ctx.log(f"   Ошибка netsh ({k}={v}): {out.strip()}", Level.WARN)
         return (1, 0) if fails == 0 else (0, fails)
+
+    if tweak.special == "msi_mode":
+        devs = list_pci_high_speed_devices()
+        if not devs:
+            if ctx.dry_run:
+                ctx.log("   [Симуляция] Включение MSISupported=1 и DevicePriority=3 для GPU/NVMe PCI", Level.CMD)
+                return 1, 0
+            ctx.log("   PCI-устройства GPU/NVMe не обнаружены.", Level.WARN)
+            return 0, 1
+        changes = tuple(
+            reg
+            for d in devs
+            for reg in (
+                RegChange(
+                    "HKLM",
+                    f"{d}\\Device Parameters\\Interrupt Management\\MessageSignaledInterruptProperties",
+                    "MSISupported",
+                    1,
+                    "REG_DWORD",
+                ),
+                RegChange(
+                    "HKLM",
+                    f"{d}\\Device Parameters\\Interrupt Management\\Affinity Policy",
+                    "DevicePriority",
+                    3,
+                    "REG_DWORD",
+                ),
+            )
+        )
+        return _apply_registry_changes(changes, backup, ctx)
+
+    if tweak.special == "dynamic_tick":
+        if ctx.dry_run:
+            ctx.log("   [Симуляция] bcdedit /set disabledynamictick yes", Level.CMD)
+            return 1, 0
+        orig = get_bcd_dynamic_tick_disabled()
+        if orig is not None:
+            backup.record_system_flag("dynamic_tick_disabled", orig)
+            backup.save()
+        ok, msg = set_bcd_dynamic_tick_disabled(True)
+        if ok:
+            ctx.log("   bcdedit: disabledynamictick = yes", Level.OK)
+            return 1, 0
+        ctx.log(f"   Ошибка bcdedit: {msg}", Level.WARN)
+        return 0, 1
+
+    if tweak.special == "gpu_pstate":
+        gpus = list_class_subkeys(GPU_CLASS_GUID)
+        if not gpus:
+            if ctx.dry_run:
+                ctx.log("   [Симуляция] DisableDynamicPstate=1, EnableUlps=0 в классе видеоадаптеров", Level.CMD)
+                return 1, 0
+            ctx.log("   Подразделы видеоадаптеров не найдены.", Level.WARN)
+            return 0, 1
+        changes = tuple(
+            reg
+            for g in gpus
+            for reg in (
+                RegChange("HKLM", g, "DisableDynamicPstate", 1, "REG_DWORD"),
+                RegChange("HKLM", g, "EnableUlps", 0, "REG_DWORD"),
+            )
+        )
+        return _apply_registry_changes(changes, backup, ctx)
+
+    if tweak.special == "memory_compression":
+        if ctx.dry_run:
+            ctx.log("   [Симуляция] Disable-MMAgent -MemoryCompression", Level.CMD)
+            return 1, 0
+        orig = get_memory_compression_enabled()
+        if orig is not None:
+            backup.record_system_flag("memory_compression", orig)
+            backup.save()
+        ok, msg = set_memory_compression_enabled(False)
+        if ok:
+            ctx.log("   Сжатие памяти (MemoryCompression) отключено.", Level.OK)
+            return 1, 0
+        ctx.log(f"   Ошибка Disable-MMAgent: {msg}", Level.WARN)
+        return 0, 1
+
+    if tweak.special == "hibernation":
+        if ctx.dry_run:
+            ctx.log("   [Симуляция] powercfg /h off", Level.CMD)
+            return 1, 0
+        orig = get_hibernation_enabled()
+        if orig is not None:
+            backup.record_system_flag("hibernation", orig)
+            backup.save()
+        ok, msg = set_hibernation_enabled(False)
+        if ok:
+            ctx.log("   Гибернация отключена (hiberfil.sys удалён).", Level.OK)
+            return 1, 0
+        ctx.log(f"   Ошибка powercfg /h off: {msg}", Level.WARN)
+        return 0, 1
+
+    if tweak.special == "nic_extreme":
+        nics = list_class_subkeys(NET_CLASS_GUID)
+        nic_changes: list[RegChange] = []
+        for n in nics:
+            for prop in ("*EEE", "EEELinkAdvertisement", "GreenEthernet", "PowerSavingMode"):
+                exists, _, _ = read_reg_value("HKLM", n, prop)
+                if exists:
+                    nic_changes.append(RegChange("HKLM", n, prop, "0", "REG_SZ"))
+        if nic_changes:
+            _apply_registry_changes(tuple(nic_changes), backup, ctx)
+
+        if ctx.dry_run:
+            ctx.log("   [Симуляция] netsh interface teredo set state disabled", Level.CMD)
+            return 1, 0
+        orig_teredo = get_teredo_disabled()
+        if orig_teredo is not None:
+            backup.record_system_flag("teredo_disabled", orig_teredo)
+            backup.save()
+        ok, msg = set_teredo_disabled(True)
+        if ok:
+            ctx.log("   Туннелирование Teredo отключено.", Level.OK)
+            return 1, 0
+        ctx.log(f"   Предупреждение Teredo: {msg}", Level.WARN)
+        return 1, 0
 
     return 0, 0
 

@@ -1,7 +1,7 @@
 """Резервное копирование и безопасный откат твиков оптимизации Windows.
 
-Перед изменением любого параметра реестра, службы, схемы питания или
-параметра TCP/IP сохраняется его исходное состояние в JSON:
+Перед изменением любого параметра реестра, службы, схемы питания,
+параметра TCP/IP или системных флагов сохраняется его исходное состояние в JSON:
     %LocalAppData%\\PCOptimizer\\backups\\optimization_backup.json
 
 Первоначальный (эталонный) снимок ключа НЕ перезаписывается при повторном
@@ -29,7 +29,7 @@ except ImportError:  # не Windows
     winreg = None  # type: ignore[assignment]
 
 NOT_EXIST = "NOT_EXIST"
-BACKUP_VERSION = 1
+BACKUP_VERSION = 2
 
 _GUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _SCHEME_NAME_RE = re.compile(r"\(([^)]+)\)")
@@ -161,8 +161,9 @@ def list_active_tcp_interfaces() -> list[str]:
     base = r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces"
     active: list[str] = []
     try:
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base, 0,
-                            winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as root:
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE, base, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY
+        ) as root:
             idx = 0
             while True:
                 try:
@@ -172,8 +173,9 @@ def list_active_tcp_interfaces() -> list[str]:
                 idx += 1
                 sub_path = f"{base}\\{sub_name}"
                 try:
-                    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, sub_path, 0,
-                                        winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as sk:
+                    with winreg.OpenKey(
+                        winreg.HKEY_LOCAL_MACHINE, sub_path, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY
+                    ) as sk:
                         ips: list[str] = []
                         for val_name in ("DhcpIPAddress", "IPAddress"):
                             try:
@@ -191,6 +193,80 @@ def list_active_tcp_interfaces() -> list[str]:
     except OSError:
         return []
     return active
+
+
+def list_pci_high_speed_devices() -> list[str]:
+    """Возвращает пути в HKLM к PCI-устройствам GPU и NVMe/Storage для MSI-режима."""
+    if winreg is None:
+        return []
+    base = r"SYSTEM\CurrentControlSet\Enum\PCI"
+    found: list[str] = []
+    target_classes = {"display", "hdc", "scsiadapter"}
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE, base, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY
+        ) as pci_root:
+            i = 0
+            while True:
+                try:
+                    dev_id = winreg.EnumKey(pci_root, i)
+                except OSError:
+                    break
+                i += 1
+                dev_path = f"{base}\\{dev_id}"
+                try:
+                    with winreg.OpenKey(
+                        winreg.HKEY_LOCAL_MACHINE, dev_path, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY
+                    ) as dev_key:
+                        j = 0
+                        while True:
+                            try:
+                                inst = winreg.EnumKey(dev_key, j)
+                            except OSError:
+                                break
+                            j += 1
+                            inst_path = f"{dev_path}\\{inst}"
+                            try:
+                                with winreg.OpenKey(
+                                    winreg.HKEY_LOCAL_MACHINE,
+                                    inst_path,
+                                    0,
+                                    winreg.KEY_READ | winreg.KEY_WOW64_64KEY,
+                                ) as ik:
+                                    cls_val, _ = winreg.QueryValueEx(ik, "Class")
+                                    if str(cls_val).strip().lower() in target_classes:
+                                        found.append(inst_path)
+                            except OSError:
+                                continue
+                except OSError:
+                    continue
+    except OSError:
+        return []
+    return found
+
+
+def list_class_subkeys(class_guid: str) -> list[str]:
+    """Возвращает числовые подразделы (0000, 0001...) для класса устройств в реестре."""
+    if winreg is None:
+        return []
+    base = rf"SYSTEM\CurrentControlSet\Control\Class\{class_guid}"
+    paths: list[str] = []
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE, base, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY
+        ) as root:
+            idx = 0
+            while True:
+                try:
+                    sub = winreg.EnumKey(root, idx)
+                except OSError:
+                    break
+                idx += 1
+                if sub.isdigit() and len(sub) == 4:
+                    paths.append(f"{base}\\{sub}")
+    except OSError:
+        return []
+    return paths
 
 
 def reg_entry_id(hive: str, path: str, name: str) -> str:
@@ -320,7 +396,6 @@ def get_power_setting_index(subgroup: str, setting: str) -> Optional[dict[str, i
     rc, out = run([windows_tool("powercfg.exe"), "/query", "SCHEME_CURRENT", subgroup, setting], timeout=20)
     if rc != 0:
         return None
-    # В конце вывода одного параметра всегда идут 2 строки с 0xXXXXXXXX: AC, затем DC.
     idx_pos = out.lower().rfind(setting.lower())
     tail = out[idx_pos:] if idx_pos >= 0 else out
     hex_vals = _HEX_DWORD_RE.findall(tail)
@@ -344,7 +419,7 @@ def set_power_setting_index(subgroup: str, setting: str, ac: int, dc: Optional[i
     return rc3 == 0, out3.strip()
 
 
-# ==================================================================== netsh TCP
+# ==================================================================== netsh TCP & extreme state helpers
 def get_tcp_autotuning() -> Optional[str]:
     """Возвращает текущий уровень autotuninglevel (например, 'normal')."""
     if not IS_WINDOWS:
@@ -366,8 +441,87 @@ def get_tcp_autotuning() -> Optional[str]:
 def set_tcp_autotuning(level: str) -> tuple[bool, str]:
     if not IS_WINDOWS:
         return False, "Не Windows"
-    rc, out = run([windows_tool("netsh.exe"), "int", "tcp", "set", "global",
-                     f"autotuninglevel={level}"], timeout=20)
+    rc, out = run(
+        [windows_tool("netsh.exe"), "int", "tcp", "set", "global", f"autotuninglevel={level}"], timeout=20
+    )
+    return rc == 0, out.strip()
+
+
+def get_memory_compression_enabled() -> Optional[bool]:
+    if not IS_WINDOWS:
+        return None
+    rc, out, _ = run_powershell("(Get-MMAgent).MemoryCompression", timeout=20)
+    if rc != 0:
+        return None
+    val = out.strip().lower()
+    if val in ("true", "1"):
+        return True
+    if val in ("false", "0"):
+        return False
+    return None
+
+
+def set_memory_compression_enabled(enabled: bool) -> tuple[bool, str]:
+    if not IS_WINDOWS:
+        return False, "Не Windows"
+    cmd = "Enable-MMAgent -MemoryCompression" if enabled else "Disable-MMAgent -MemoryCompression"
+    rc, out, err = run_powershell(cmd, timeout=30)
+    return rc == 0, (out or err).strip()
+
+
+def get_bcd_dynamic_tick_disabled() -> Optional[bool]:
+    if not IS_WINDOWS:
+        return None
+    rc, out = run([windows_tool("bcdedit.exe"), "/enum", "{current}"], timeout=20)
+    if rc != 0:
+        return None
+    for line in out.splitlines():
+        low = line.lower()
+        if "disabledynamictick" in low:
+            return "yes" in low or "true" in low or "1" in low
+    return False
+
+
+def set_bcd_dynamic_tick_disabled(disabled: bool) -> tuple[bool, str]:
+    if not IS_WINDOWS:
+        return False, "Не Windows"
+    bcd = windows_tool("bcdedit.exe")
+    if disabled:
+        rc, out = run([bcd, "/set", "disabledynamictick", "yes"], timeout=20)
+    else:
+        rc, out = run([bcd, "/deletevalue", "disabledynamictick"], timeout=20)
+    return rc == 0, out.strip()
+
+
+def get_hibernation_enabled() -> Optional[bool]:
+    ex, val, _ = read_reg_value("HKLM", r"SYSTEM\CurrentControlSet\Control\Power", "HibernateEnabled")
+    if not ex:
+        return None
+    return int(val) == 1
+
+
+def set_hibernation_enabled(enabled: bool) -> tuple[bool, str]:
+    if not IS_WINDOWS:
+        return False, "Не Windows"
+    rc, out = run([windows_tool("powercfg.exe"), "/h", "on" if enabled else "off"], timeout=20)
+    return rc == 0, out.strip()
+
+
+def get_teredo_disabled() -> Optional[bool]:
+    if not IS_WINDOWS:
+        return None
+    rc, out = run([windows_tool("netsh.exe"), "interface", "teredo", "show", "state"], timeout=20)
+    if rc != 0:
+        return None
+    low = out.lower()
+    return "disabled" in low or "отключен" in low
+
+
+def set_teredo_disabled(disabled: bool) -> tuple[bool, str]:
+    if not IS_WINDOWS:
+        return False, "Не Windows"
+    state = "disabled" if disabled else "default"
+    rc, out = run([windows_tool("netsh.exe"), "interface", "teredo", "set", "state", state], timeout=20)
     return rc == 0, out.strip()
 
 
@@ -383,6 +537,7 @@ def _empty_data() -> dict[str, Any]:
         "power_scheme": None,
         "power_settings": {},
         "netsh": {},
+        "system_flags": {},
     }
 
 
@@ -403,7 +558,7 @@ class TweaksBackup:
                     for k in ("version", "created_at", "updated_at", "power_scheme"):
                         if k in raw:
                             base[k] = raw[k]
-                    for k in ("registry", "services", "power_settings", "netsh"):
+                    for k in ("registry", "services", "power_settings", "netsh", "system_flags"):
                         if isinstance(raw.get(k), dict):
                             base[k] = raw[k]
                     self.data = base
@@ -427,6 +582,7 @@ class TweaksBackup:
             or self.data.get("power_scheme")
             or self.data.get("power_settings")
             or self.data.get("netsh")
+            or self.data.get("system_flags")
         )
 
     def summary(self) -> dict[str, int]:
@@ -436,6 +592,7 @@ class TweaksBackup:
             "power_scheme": 1 if self.data.get("power_scheme") else 0,
             "power_settings": len(self.data.get("power_settings", {})),
             "netsh": len(self.data.get("netsh", {})),
+            "system_flags": len(self.data.get("system_flags", {})),
         }
 
     # ---- запись (строго без перезаписи эталона!) ----
@@ -494,9 +651,15 @@ class TweaksBackup:
         self.data["netsh"]["autotuninglevel"] = level
         return True
 
+    def record_system_flag(self, flag_name: str, value: Any) -> bool:
+        if flag_name in self.data["system_flags"] or value is None:
+            return False
+        self.data["system_flags"][flag_name] = value
+        return True
+
 
 def restore_defaults(ctx: Context, backup_path: Optional[Path | str] = None) -> ModuleResult:
-    """Откатывает все изменённые параметры реестра, службы, питание и TCP/IP из JSON-бэкапа."""
+    """Откатывает все изменённые параметры реестра, службы, питание, TCP/IP и системные флаги."""
     backup = TweaksBackup(backup_path)
     if not backup.path.exists() or not backup.has_entries():
         msg = f"Файл резервной копии не найден или пуст ({backup.path}). Откатывать нечего."
@@ -508,7 +671,7 @@ def restore_defaults(ctx: Context, backup_path: Optional[Path | str] = None) -> 
         f"Загрузка резервной копии от {backup.data.get('created_at', '—')} "
         f"(реестр: {counts['registry']}, службы: {counts['services']}, "
         f"схема питания: {counts['power_scheme']}, параметры питания: {counts['power_settings']}, "
-        f"TCP/IP: {counts['netsh']})",
+        f"TCP/IP: {counts['netsh']}, системные флаги: {counts['system_flags']})",
         Level.HEAD,
     )
 
@@ -524,8 +687,11 @@ def restore_defaults(ctx: Context, backup_path: Optional[Path | str] = None) -> 
         name = entry["name"]
         exists = bool(entry.get("exists"))
         if ctx.dry_run:
-            action = (f"установить {entry.get('value')} ({entry.get('type')})"
-                      if exists else "удалить значение (отсутствовало)")
+            action = (
+                f"установить {entry.get('value')} ({entry.get('type')})"
+                if exists
+                else "удалить значение (отсутствовало)"
+            )
             ctx.log(f"   [Симуляция] Реестр {key} → {action}", Level.CMD)
             restored += 1
             continue
@@ -617,8 +783,66 @@ def restore_defaults(ctx: Context, backup_path: Optional[Path | str] = None) -> 
                 failures += 1
                 ctx.log(f"   Ошибка отката TCP/IP autotuninglevel: {msg}", Level.WARN)
 
+    # 6. Системные флаги (MemoryCompression, DynamicTick, Hibernation, Teredo)
+    flags = backup.data.get("system_flags", {})
+    if "memory_compression" in flags and not ctx.cancelled:
+        orig_mc = bool(flags["memory_compression"])
+        if ctx.dry_run:
+            ctx.log(f"   [Симуляция] MemoryCompression → {orig_mc}", Level.CMD)
+            restored += 1
+        else:
+            ok, msg = set_memory_compression_enabled(orig_mc)
+            if ok:
+                restored += 1
+                ctx.log(f"   MemoryCompression восстановлено: {orig_mc}", Level.OK)
+            else:
+                failures += 1
+                ctx.log(f"   Ошибка отката MemoryCompression: {msg}", Level.WARN)
+
+    if "dynamic_tick_disabled" in flags and not ctx.cancelled:
+        orig_dt = bool(flags["dynamic_tick_disabled"])
+        if ctx.dry_run:
+            ctx.log(f"   [Симуляция] bcdedit disabledynamictick → {orig_dt}", Level.CMD)
+            restored += 1
+        else:
+            ok, msg = set_bcd_dynamic_tick_disabled(orig_dt)
+            if ok:
+                restored += 1
+                ctx.log(f"   bcdedit disabledynamictick восстановлен: {orig_dt}", Level.OK)
+            else:
+                failures += 1
+                ctx.log(f"   Ошибка отката disabledynamictick: {msg}", Level.WARN)
+
+    if "hibernation" in flags and not ctx.cancelled:
+        orig_hib = bool(flags["hibernation"])
+        if ctx.dry_run:
+            ctx.log(f"   [Симуляция] powercfg /h → {'on' if orig_hib else 'off'}", Level.CMD)
+            restored += 1
+        else:
+            ok, msg = set_hibernation_enabled(orig_hib)
+            if ok:
+                restored += 1
+                ctx.log(f"   Гибернация восстановлена: {'on' if orig_hib else 'off'}", Level.OK)
+            else:
+                failures += 1
+                ctx.log(f"   Ошибка отката гибернации: {msg}", Level.WARN)
+
+    if "teredo_disabled" in flags and not ctx.cancelled:
+        orig_teredo = bool(flags["teredo_disabled"])
+        if ctx.dry_run:
+            ctx.log(f"   [Симуляция] Teredo disabled → {orig_teredo}", Level.CMD)
+            restored += 1
+        else:
+            ok, msg = set_teredo_disabled(orig_teredo)
+            if ok:
+                restored += 1
+                ctx.log("   Состояние Teredo восстановлено.", Level.OK)
+            else:
+                failures += 1
+                ctx.log(f"   Ошибка отката Teredo: {msg}", Level.WARN)
+
     prefix = "[Симуляция] " if ctx.dry_run else ""
     summary = f"{prefix}Восстановлено параметров: {restored}" + (f", ошибок: {failures}" if failures else "")
     if not ctx.dry_run and failures == 0:
-        summary += ". Для части настроек (HAGS, FSO, парковка ядер) рекомендуется перезагрузить ПК."
+        summary += ". Для вступления всех системных изменений в силу перезагрузите ПК."
     return ModuleResult(success=failures == 0, message=summary)

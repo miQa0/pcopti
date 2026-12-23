@@ -19,7 +19,7 @@ from pcoptimizer.modules.base import Context  # noqa: E402
 
 
 class FakeSystem:
-    """In-memory имитация реестра, служб, powercfg и netsh."""
+    """In-memory имитация реестра, служб, powercfg, netsh и системных флагов."""
 
     def __init__(self) -> None:
         self.registry: dict[str, tuple[object, str]] = {
@@ -44,6 +44,13 @@ class FakeSystem:
         self.autotuning = "restricted"
         self.last_access = 0
         self.active_ifaces = [r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\{TEST-GUID-1}"]
+        self.pci_devices = [r"SYSTEM\CurrentControlSet\Enum\PCI\VEN_10DE&DEV_2684\4&123456&0&0008"]
+        self.gpu_subkeys = [r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0000"]
+        self.net_subkeys = [r"SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}\0001"]
+        self.memory_compression = True
+        self.dynamic_tick_disabled = False
+        self.hibernation = True
+        self.teredo_disabled = False
         self.writes: list[tuple[str, object]] = []
 
     def run_cmd(self, cmd, timeout=None):
@@ -101,7 +108,10 @@ class FakeSystem:
 
     def set_scheme(self, guid: str):
         self.writes.append(("scheme_set", guid))
-        self.active_scheme = {"guid": guid, "name": "Ultimate Performance" if guid != "381b4222-f694-41f0-9685-ff5bb260df2e" else "Balanced"}
+        self.active_scheme = {
+            "guid": guid,
+            "name": "Ultimate Performance" if guid != "381b4222-f694-41f0-9685-ff5bb260df2e" else "Balanced",
+        }
         return True, "ok"
 
     def dup_scheme(self, source_guid: str):
@@ -151,6 +161,14 @@ class TweaksBackupAndPresetsTests(unittest.TestCase):
             mock.patch.object(tb, "set_power_setting_index", f.set_ps),
             mock.patch.object(tb, "get_tcp_autotuning", f.get_autotuning),
             mock.patch.object(tb, "set_tcp_autotuning", f.set_autotuning),
+            mock.patch.object(tb, "get_memory_compression_enabled", lambda: f.memory_compression),
+            mock.patch.object(tb, "set_memory_compression_enabled", lambda v: setattr(f, "memory_compression", v) or (True, "ok")),
+            mock.patch.object(tb, "get_bcd_dynamic_tick_disabled", lambda: f.dynamic_tick_disabled),
+            mock.patch.object(tb, "set_bcd_dynamic_tick_disabled", lambda v: setattr(f, "dynamic_tick_disabled", v) or (True, "ok")),
+            mock.patch.object(tb, "get_hibernation_enabled", lambda: f.hibernation),
+            mock.patch.object(tb, "set_hibernation_enabled", lambda v: setattr(f, "hibernation", v) or (True, "ok")),
+            mock.patch.object(tb, "get_teredo_disabled", lambda: f.teredo_disabled),
+            mock.patch.object(tb, "set_teredo_disabled", lambda v: setattr(f, "teredo_disabled", v) or (True, "ok")),
             mock.patch.object(tweaks, "read_reg_value", f.read_reg),
             mock.patch.object(tweaks, "write_reg_value", f.write_reg),
             mock.patch.object(tweaks, "query_service_state", f.query_svc),
@@ -162,8 +180,18 @@ class TweaksBackupAndPresetsTests(unittest.TestCase):
             mock.patch.object(tweaks, "get_power_setting_index", f.get_ps),
             mock.patch.object(tweaks, "set_power_setting_index", f.set_ps),
             mock.patch.object(tweaks, "list_active_tcp_interfaces", lambda: list(f.active_ifaces)),
+            mock.patch.object(tweaks, "list_pci_high_speed_devices", lambda: list(f.pci_devices)),
+            mock.patch.object(tweaks, "list_class_subkeys", lambda g: list(f.gpu_subkeys if g == tweaks.GPU_CLASS_GUID else f.net_subkeys)),
             mock.patch.object(tweaks, "get_tcp_autotuning", f.get_autotuning),
             mock.patch.object(tweaks, "set_tcp_autotuning", f.set_autotuning),
+            mock.patch.object(tweaks, "get_memory_compression_enabled", lambda: f.memory_compression),
+            mock.patch.object(tweaks, "set_memory_compression_enabled", lambda v: f.writes.append(("mc", v)) or setattr(f, "memory_compression", v) or (True, "ok")),
+            mock.patch.object(tweaks, "get_bcd_dynamic_tick_disabled", lambda: f.dynamic_tick_disabled),
+            mock.patch.object(tweaks, "set_bcd_dynamic_tick_disabled", lambda v: f.writes.append(("dt", v)) or setattr(f, "dynamic_tick_disabled", v) or (True, "ok")),
+            mock.patch.object(tweaks, "get_hibernation_enabled", lambda: f.hibernation),
+            mock.patch.object(tweaks, "set_hibernation_enabled", lambda v: f.writes.append(("hib", v)) or setattr(f, "hibernation", v) or (True, "ok")),
+            mock.patch.object(tweaks, "get_teredo_disabled", lambda: f.teredo_disabled),
+            mock.patch.object(tweaks, "set_teredo_disabled", lambda v: f.writes.append(("teredo", v)) or setattr(f, "teredo_disabled", v) or (True, "ok")),
             mock.patch.object(tweaks, "run", f.run_cmd),
             mock.patch.object(tweaks, "purge_standby_list", lambda: f.writes.append(("purge_standby",)) or (True, "ok")),
             mock.patch.object(tweaks, "shader_cache_dirs", lambda: []),
@@ -186,7 +214,7 @@ class TweaksBackupAndPresetsTests(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)), "ID твиков должны быть уникальны")
         for t in tweaks.TWEAKS:
             self.assertIn(t.category, cat_keys)
-            self.assertIn(t.level, ("safe", "moderate", "aggressive"))
+            self.assertIn(t.level, ("safe", "moderate", "aggressive", "extreme"))
             self.assertTrue(t.title.strip())
             self.assertTrue(t.description.strip())
 
@@ -194,24 +222,26 @@ class TweaksBackupAndPresetsTests(unittest.TestCase):
         light = tweaks.PRESETS[tweaks.PRESET_LIGHT]
         bal = tweaks.PRESETS[tweaks.PRESET_BALANCED]
         mx = tweaks.PRESETS[tweaks.PRESET_MAX]
+        ext = tweaks.PRESETS[tweaks.PRESET_EXTREME]
 
-        self.assertTrue(light < bal < mx)
+        self.assertTrue(light < bal < mx < ext)
         self.assertTrue(all(tweaks.TWEAKS_BY_ID[i].level == "safe" for i in light))
         self.assertTrue(all(tweaks.TWEAKS_BY_ID[i].level in ("safe", "moderate") for i in bal))
-        self.assertEqual(mx, frozenset(tweaks.TWEAKS_BY_ID))
+        self.assertTrue(all(tweaks.TWEAKS_BY_ID[i].level in ("safe", "moderate", "aggressive") for i in mx))
+        self.assertEqual(ext, frozenset(tweaks.TWEAKS_BY_ID))
 
         self.assertEqual(tweaks.preset_for_selection(light), tweaks.PRESET_LIGHT)
         self.assertEqual(tweaks.preset_for_selection(bal), tweaks.PRESET_BALANCED)
         self.assertEqual(tweaks.preset_for_selection(mx), tweaks.PRESET_MAX)
+        self.assertEqual(tweaks.preset_for_selection(ext), tweaks.PRESET_EXTREME)
         self.assertEqual(tweaks.preset_for_selection(set(light) | {"gpu_hags"}), tweaks.PRESET_CUSTOM)
 
     def test_dry_run_apply_and_restore_mutate_nothing(self):
-        res = tweaks.apply_tweaks(list(tweaks.PRESETS[tweaks.PRESET_MAX]), self.ctx(True), backup_path=self.backup_path)
+        res = tweaks.apply_tweaks(list(tweaks.PRESETS[tweaks.PRESET_EXTREME]), self.ctx(True), backup_path=self.backup_path)
         self.assertTrue(res.success)
         self.assertEqual(self.fake.writes, [])
         self.assertFalse(self.backup_path.exists())
 
-        # Создаём бэкап и проверяем dry-run откат
         b = tb.TweaksBackup(self.backup_path)
         b.record_registry("HKCU", r"Control Panel\Desktop", "MenuShowDelay")
         b.record_service("DiagTrack")
@@ -222,7 +252,6 @@ class TweaksBackupAndPresetsTests(unittest.TestCase):
         self.assertEqual(self.fake.writes, [])
 
     def test_backup_preserves_initial_reference_and_appends_new_keys(self):
-        # Первый запуск: применяем «Лёгкий»
         res1 = tweaks.apply_tweaks(list(tweaks.PRESETS[tweaks.PRESET_LIGHT]), self.ctx(False), backup_path=self.backup_path)
         self.assertTrue(res1.success)
         data1 = json.loads(self.backup_path.read_text(encoding="utf-8"))
@@ -231,31 +260,25 @@ class TweaksBackupAndPresetsTests(unittest.TestCase):
         hags_key = tb.reg_entry_id("HKLM", r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode")
         self.assertNotIn(hags_key, data1["registry"])
 
-        # Меняем MenuShowDelay вручную и запускаем «Максимальный»
         self.fake.registry[menu_key] = ("999", "REG_SZ")
-        res2 = tweaks.apply_tweaks(list(tweaks.PRESETS[tweaks.PRESET_MAX]), self.ctx(False), backup_path=self.backup_path)
+        res2 = tweaks.apply_tweaks(list(tweaks.PRESETS[tweaks.PRESET_EXTREME]), self.ctx(False), backup_path=self.backup_path)
         self.assertTrue(res2.success)
         data2 = json.loads(self.backup_path.read_text(encoding="utf-8"))
 
-        # Эталонный ключ НЕ перезаписался!
         self.assertEqual(data2["registry"][menu_key]["value"], "400")
-        # Новый ключ добавлен как NOT_EXIST
         self.assertIn(hags_key, data2["registry"])
         self.assertFalse(data2["registry"][hags_key]["exists"])
         self.assertEqual(data2["registry"][hags_key]["value"], tb.NOT_EXIST)
 
     def test_apply_analyze_and_full_rollback(self):
-        # До применения — статус default
         statuses_before = tweaks.analyze_tweaks(self.ctx(True))
         self.assertEqual(statuses_before["ui_responsiveness"], "default")
         self.assertEqual(statuses_before["gpu_hags"], "default")
-        self.assertEqual(statuses_before["tcp_nagle_off"], "default")
+        self.assertEqual(statuses_before["vbs_hvci_off"], "default")
 
-        # Применяем все твики
-        res = tweaks.apply_tweaks(list(tweaks.PRESETS[tweaks.PRESET_MAX]), self.ctx(False), backup_path=self.backup_path)
+        res = tweaks.apply_tweaks(list(tweaks.PRESETS[tweaks.PRESET_EXTREME]), self.ctx(False), backup_path=self.backup_path)
         self.assertTrue(res.success)
 
-        # Проверяем, что все применимые статусы applied (action-твики без состояния возвращают unknown)
         statuses_after = tweaks.analyze_tweaks(self.ctx(True))
         for tid, st in statuses_after.items():
             if tweaks.TWEAKS_BY_ID[tid].special in ("shader_cache_clean", "purge_standby"):
@@ -263,35 +286,34 @@ class TweaksBackupAndPresetsTests(unittest.TestCase):
             else:
                 self.assertEqual(st, "applied", f"{tid} не применился: {st}")
 
-        # Проверяем 0xFFFFFFFF для NetworkThrottlingIndex
-        nt_key = tb.reg_entry_id(
-            "HKLM",
-            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile",
-            "NetworkThrottlingIndex",
-        )
-        self.assertEqual(self.fake.registry[nt_key][0], 0xFFFFFFFF)
+        self.assertFalse(self.fake.memory_compression)
+        self.assertTrue(self.fake.dynamic_tick_disabled)
+        self.assertFalse(self.fake.hibernation)
+        self.assertTrue(self.fake.teredo_disabled)
 
-        # Полный откат
         res_restore = tweaks.restore_defaults(self.ctx(False), backup_path=self.backup_path)
         self.assertTrue(res_restore.success)
 
-        # Проверяем возврат исходных значений и удаление новых
         self.assertEqual(self.fake.registry[tb.reg_entry_id("HKCU", r"Control Panel\Desktop", "MenuShowDelay")][0], "400")
         self.assertNotIn(tb.reg_entry_id("HKLM", r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode"), self.fake.registry)
+        self.assertNotIn(tb.reg_entry_id("HKLM", r"SYSTEM\CurrentControlSet\Control\DeviceGuard", "EnableVirtualizationBasedSecurity"), self.fake.registry)
         self.assertEqual(self.fake.services["diagtrack"]["start_type"], "Automatic")
         self.assertEqual(self.fake.services["diagtrack"]["status"], "Running")
         self.assertEqual(self.fake.active_scheme["guid"], "381b4222-f694-41f0-9685-ff5bb260df2e")
         self.assertEqual(self.fake.power_settings[(tweaks.SUB_PCIEXPRESS, tweaks.SET_PCIE_ASPM)]["ac"], 1)
         self.assertEqual(self.fake.autotuning, "restricted")
+        self.assertTrue(self.fake.memory_compression)
+        self.assertFalse(self.fake.dynamic_tick_disabled)
+        self.assertTrue(self.fake.hibernation)
+        self.assertFalse(self.fake.teredo_disabled)
 
     def test_partial_status_detection(self):
-        # Меняем только один параметр из 3 у ui_responsiveness
         self.fake.registry[tb.reg_entry_id("HKCU", r"Control Panel\Desktop", "MenuShowDelay")] = ("0", "REG_SZ")
         self.assertEqual(tweaks.check_tweak_status(tweaks.TWEAKS_BY_ID["ui_responsiveness"]), "partial")
 
     def test_performance_tweaks_module_wrapper(self):
         mod = tweaks.PerformanceTweaksModule()
-        ctx = Context(self.bus, dry_run=True, cancel=threading.Event(), options={"tweak_ids": ["game_mode_on"]})
+        ctx = Context(self.bus, dry_run=True, cancel=threading.Event(), options={"tweak_ids": ["game_mode_on_dvr_off"]})
         res = mod.execute(ctx)
         self.assertTrue(res.success)
         self.assertEqual(self.fake.writes, [])
