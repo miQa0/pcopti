@@ -1,0 +1,5 @@
+# Runtime
+customtkinter>=5.2.2
+
+# Build (only needed to produce the .exe)
+pyinstaller>=6.3
