@@ -41,6 +41,7 @@ from ..core.events import EventBus, Level
 from ..core.fs import format_size
 from ..core.restore import create_restore_point
 from ..core.tweaks_backup import TweaksBackup
+from ..core.updater import APP_VERSION, check_for_updates, download_and_apply_update
 from ..modules import BaseModule, all_modules
 from ..modules.base import Context
 from ..modules.custom_remover import (
@@ -854,10 +855,11 @@ class App(ctk.CTk):
         self._selected_dash_disk: str = self._dash_disks[0]
         self._telemetry_tick: int = 0
         self._indeterminate: bool = False
+        self._update_info: Optional[dict[str, str]] = None
 
         theme.style_treeview()
 
-        self.title(f"{__app_name__} {__version__}" + ("" if admin else "  —  ограниченный режим"))
+        self.title(f"{__app_name__} {APP_VERSION}" + ("" if admin else "  —  ограниченный режим"))
         self.geometry("1420x860")
         self.minsize(1180, 720)
         self.configure(fg_color=C["bg"])
@@ -884,6 +886,7 @@ class App(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(100, self._poll_events)
         self.after(400, self._update_telemetry)
+        self.after(2000, self._check_updates_async)
 
     def _update_dimensions_event(self, event: Any = None) -> None:
         """Игнорируем <Configure>, если изменилась только позиция (x, y) окна."""
@@ -975,7 +978,7 @@ class App(ctk.CTk):
 
         ctk.CTkLabel(
             brand,
-            text=f"v{__version__} • Pro Utility",
+            text=f"v{APP_VERSION} • Pro Utility",
             font=mono_font(10),
             text_color=C["secondary"],
             anchor="w",
@@ -1171,6 +1174,22 @@ class App(ctk.CTk):
         )
         self.dry_badge.grid(row=0, column=0, padx=(0, 12))
 
+        self.update_btn = ctk.CTkButton(
+            right_controls,
+            text="↑ Доступно обновление",
+            height=34,
+            corner_radius=theme.RADIUS_PILL,
+            font=mono_font(11, "bold"),
+            fg_color="#173324",
+            hover_color="#1F4732",
+            border_width=1,
+            border_color=theme.SUCCESS,
+            text_color=theme.SUCCESS,
+            command=self._show_update_modal,
+        )
+        self.update_btn.grid(row=0, column=1, padx=(0, 10))
+        self.update_btn.grid_remove()
+
         self.log_toggle_top_btn = ctk.CTkButton(
             right_controls,
             text=">_ Консоль логов: ВЫКЛ",
@@ -1184,7 +1203,7 @@ class App(ctk.CTk):
             text_color=C["secondary"],
             command=self._toggle_log_panel,
         )
-        self.log_toggle_top_btn.grid(row=0, column=1)
+        self.log_toggle_top_btn.grid(row=0, column=2)
 
     def _build_admin_banner(self) -> None:
         if self.admin:
@@ -3128,13 +3147,172 @@ class App(ctk.CTk):
     # ================================================================ state
     def _intro(self) -> None:
         self.bus.log(
-            f"{__app_name__} {__version__} [macOS Pro Utility UI]. Права администратора: {'да' if self.admin else 'нет'}.",
+            f"{__app_name__} {APP_VERSION} [macOS Pro Utility UI]. Права администратора: {'да' if self.admin else 'нет'}.",
             Level.HEAD,
         )
         if not IS_WINDOWS:
             self.bus.log("Внимание: программа предназначена для Windows. Системные функции недоступны.", Level.WARN)
         if self.bus.log_file:
             self.bus.log(f"Подробный лог: {self.bus.log_file}", Level.DEBUG)
+
+    def _check_updates_async(self) -> None:
+        def worker() -> None:
+            info = check_for_updates(APP_VERSION)
+            if info:
+                self.bus.queue.put(("update_available", info))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _show_update_modal(self) -> None:
+        info = self._update_info
+        if not info:
+            return
+
+        dlg = ctk.CTkToplevel(self)
+        dlg.title(f"Обновление {__app_name__} v{info['version']}")
+        dlg.configure(fg_color=C["card"])
+        dlg.resizable(False, False)
+        dlg.transient(self)
+        dlg.grab_set()
+        _apply_windows_frame(dlg)
+
+        width, height = 500, 360
+        self.update_idletasks()
+        px = self.winfo_rootx() + max(20, (self.winfo_width() - width) // 2)
+        py = self.winfo_rooty() + max(20, (self.winfo_height() - height) // 2)
+        dlg.geometry(f"{width}x{height}+{px}+{py}")
+
+        shell = ctk.CTkFrame(
+            dlg,
+            fg_color=C["card"],
+            corner_radius=theme.RADIUS_CARD,
+            border_width=1,
+            border_color=C["border"],
+        )
+        shell.pack(fill="both", expand=True, padx=10, pady=10)
+        shell.grid_columnconfigure(0, weight=1)
+        shell.grid_rowconfigure(2, weight=1)
+
+        ctk.CTkLabel(
+            shell,
+            text=f"↑ Доступна новая версия v{info['version']}",
+            font=font(16, "bold"),
+            text_color=theme.SUCCESS,
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w", padx=20, pady=(18, 2))
+
+        ctk.CTkLabel(
+            shell,
+            text=f"Текущая версия: v{APP_VERSION}  →  Новая: v{info['version']}",
+            font=mono_font(11),
+            text_color=C["secondary"],
+            anchor="w",
+        ).grid(row=1, column=0, sticky="w", padx=20, pady=(0, 10))
+
+        notes_box = ctk.CTkTextbox(
+            shell,
+            height=130,
+            corner_radius=theme.RADIUS_BUTTON,
+            fg_color=C["term_bg"],
+            border_width=1,
+            border_color=C["border"],
+            text_color=C["text"],
+            font=font(11),
+            wrap="word",
+        )
+        notes_box.grid(row=2, column=0, sticky="nsew", padx=20, pady=(0, 10))
+        notes_box.insert("1.0", info.get("notes") or "Улучшения стабильности и оптимизации.")
+        notes_box.configure(state="disabled")
+
+        prog_wrap = ctk.CTkFrame(shell, fg_color="transparent")
+        prog_wrap.grid(row=3, column=0, sticky="ew", padx=20, pady=(0, 10))
+        prog_wrap.grid_columnconfigure(0, weight=1)
+
+        prog_label = ctk.CTkLabel(
+            prog_wrap,
+            text="Загрузка обновления…",
+            font=mono_font(10, "bold"),
+            text_color=C["tech"],
+            anchor="w",
+        )
+        prog_label.grid(row=0, column=0, sticky="w", pady=(0, 4))
+
+        prog_bar = ctk.CTkProgressBar(
+            prog_wrap,
+            height=7,
+            corner_radius=theme.RADIUS_PILL,
+            fg_color="#2C2C38",
+            progress_color=theme.SUCCESS,
+            mode="determinate",
+        )
+        prog_bar.set(0.0)
+        prog_bar.grid(row=1, column=0, sticky="ew")
+        prog_wrap.grid_remove()
+
+        btn_row = ctk.CTkFrame(shell, fg_color="transparent")
+        btn_row.grid(row=4, column=0, sticky="ew", padx=20, pady=(2, 16))
+        btn_row.grid_columnconfigure(0, weight=1)
+        btn_row.grid_columnconfigure(1, weight=2)
+
+        later_btn = ctk.CTkButton(
+            btn_row,
+            text="Позже",
+            height=36,
+            corner_radius=theme.RADIUS_BUTTON,
+            font=font(12, "bold"),
+            fg_color=C["surface_alt"],
+            hover_color=C["card_hover"],
+            border_width=1,
+            border_color=C["border"],
+            text_color=C["text"],
+            command=dlg.destroy,
+        )
+        later_btn.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+
+        def on_update() -> None:
+            update_now_btn.configure(state="disabled", text="Загрузка…")
+            later_btn.configure(state="disabled")
+            prog_wrap.grid(row=3, column=0, sticky="ew", padx=20, pady=(0, 10))
+
+            def on_progress(frac: float) -> None:
+                if dlg.winfo_exists():
+                    pct = int(round(max(0.0, min(1.0, frac)) * 100))
+                    dlg.after(0, lambda p=frac, pc=pct: (prog_bar.set(p), prog_label.configure(text=f"Загрузка: {pc}%")))
+
+            def worker() -> None:
+                try:
+                    download_and_apply_update(
+                        info.get("download_url") or "",
+                        progress_cb=on_progress,
+                        html_url=info.get("html_url") or "",
+                    )
+                    if dlg.winfo_exists():
+                        dlg.after(0, dlg.destroy)
+                except Exception as exc:
+                    if dlg.winfo_exists():
+                        dlg.after(
+                            0,
+                            lambda e=str(exc): (
+                                prog_label.configure(text=f"Ошибка: {e}", text_color=C["err"]),
+                                update_now_btn.configure(state="normal", text="Обновить и перезапустить"),
+                                later_btn.configure(state="normal"),
+                            ),
+                        )
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        update_now_btn = ctk.CTkButton(
+            btn_row,
+            text="Обновить и перезапустить",
+            height=36,
+            corner_radius=theme.RADIUS_BUTTON,
+            font=font(12, "bold"),
+            fg_color=C["accent"],
+            hover_color=C["accent_hover"],
+            text_color="#FFFFFF",
+            command=on_update,
+        )
+        update_now_btn.grid(row=0, column=1, sticky="ew", padx=(8, 0))
 
     def _on_dry_toggle(self) -> None:
         dry = self.dry_var.get()
@@ -4238,6 +4416,11 @@ class App(ctk.CTk):
             if res is not None:
                 self.summary_sub.configure(text=res.message)
                 messagebox.showinfo(__app_name__, res.message)
+        elif kind == "update_available":
+            self._update_info = data
+            self.update_btn.configure(text=f"↑ Доступно v{data['version']}")
+            self.update_btn.grid(row=0, column=1, padx=(0, 10))
+            self.bus.log(f"Доступно обновление {__app_name__} v{data['version']}.", Level.OK)
         elif kind == "done":
             self._on_done(data)
 
