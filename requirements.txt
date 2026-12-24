@@ -1,5 +1,6 @@
 # Runtime
 customtkinter>=5.2.2
+pillow>=10.0.0
 
 # Build (only needed to produce the .exe)
 pyinstaller>=6.3

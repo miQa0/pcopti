@@ -1,4 +1,4 @@
-"""Главное окно PC Optimizer (CustomTkinter, стиль Cyber-Violet Tech).
+"""Главное окно PC Optimizer (CustomTkinter, стиль macOS System Monitor / CleanMyMac).
 
 GUI работает только в главном потоке. Все тяжёлые операции выполняет
 Engine в фоновом потоке, а сюда приходят события через EventBus.queue,
@@ -11,6 +11,7 @@ import ctypes
 from ctypes import wintypes
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import threading
@@ -20,6 +21,16 @@ from tkinter import filedialog, messagebox, ttk
 from typing import Any, Optional
 
 import customtkinter as ctk
+
+try:
+    from PIL import Image, ImageDraw, ImageTk
+
+    _HAS_PIL = True
+except ImportError:  # pragma: no cover
+    Image = None  # type: ignore[assignment]
+    ImageDraw = None  # type: ignore[assignment]
+    ImageTk = None  # type: ignore[assignment]
+    _HAS_PIL = False
 
 from . import theme
 from .. import __app_name__, __version__
@@ -43,7 +54,11 @@ from ..modules.tweaks import (
     CATEGORIES as TWEAK_CATEGORIES,
     LEVEL_META as TWEAK_LEVEL_META,
     PRESET_BALANCED,
+    PRESET_CUSTOM,
     PRESET_DESCRIPTIONS,
+    PRESET_EXTREME,
+    PRESET_LIGHT,
+    PRESET_MAX,
     PRESET_NAMES,
     PRESETS as TWEAK_PRESETS,
     STATUS_LABELS as TWEAK_STATUS_LABELS,
@@ -62,30 +77,43 @@ from ..modules.uninstaller import (
     uninstall_program,
 )
 
+# ============================================================================
+# Палитра и типографика (macOS Sequoia / Sonoma Dark через theme.py)
+# ============================================================================
+
 C = {
     "bg": theme.BG_ROOT,
+    "sidebar": theme.BG_SIDEBAR,
+    "divider": theme.SIDEBAR_DIVIDER,
     "panel": theme.BG_CARD,
-    "card": theme.BG_ELEVATED,
+    "card": theme.BG_CARD,
+    "card_hover": theme.BG_CARD_HOVER,
+    "elevated": theme.BG_ELEVATED,
+    "surface_alt": theme.BG_SURFACE_ALT,
     "border": theme.BORDER_SUBTLE,
     "glow": theme.BORDER_GLOW,
     "text": theme.TEXT_PRIMARY,
-    "muted": theme.TEXT_MUTED,
+    "secondary": theme.TEXT_SECONDARY,
+    "muted": theme.TEXT_SECONDARY,
+    "dim": theme.TEXT_MUTED,
     "tech": theme.TEXT_TECH,
     "accent": theme.ACCENT_PRIMARY,
     "accent_hover": theme.ACCENT_HOVER,
-    "accent_soft": "#2E1A5E",
-    "select": "#4C1D95",
+    "accent_soft": theme.ACCENT_SOFT,
+    "select": theme.SELECT_BG,
     "ok": theme.SUCCESS,
     "warn": theme.WARNING,
     "err": theme.DANGER,
-    "err_hover": "#E11D48",
-    "deep": "#9333EA",
-    "deep_hover": "#A855F7",
-    "skip": "#6D658A",
-    "cmd": "#C084FC",
-    "debug": "#635B80",
-    "term_bg": "#08070E",
+    "err_hover": "#DC2626",
+    "extreme": theme.EXTREME,
+    "deep": theme.ACCENT_PRIMARY,
+    "deep_hover": theme.ACCENT_HOVER,
+    "skip": theme.TEXT_MUTED,
+    "cmd": theme.TEXT_TECH,
+    "debug": theme.TEXT_MUTED,
+    "term_bg": theme.BG_INPUT,
 }
+
 LOG_COLORS = {
     Level.INFO: C["text"],
     Level.OK: C["ok"],
@@ -96,27 +124,76 @@ LOG_COLORS = {
     Level.DEBUG: C["debug"],
     Level.HEAD: C["tech"],
 }
-TAB_STANDARD = "⚡ Очистка"
-TAB_DEEP = "🚀 Оптимизация"
-TAB_DISK_CLEAN = "💾 Диски"
-TAB_CUSTOM_REMOVE = "🗂 Файлы"
-TAB_UNINSTALLER = "📦 Программы"
-TAB_STARTUP = "⚙ Автозагрузка"
+
+TAB_DASHBOARD = "dashboard"
+TAB_STANDARD = "standard"
+TAB_DEEP = "deep"
+TAB_DISK_CLEAN = "disk_clean"
+TAB_CUSTOM_REMOVE = "custom_remove"
+TAB_UNINSTALLER = "uninstaller"
+TAB_STARTUP = "startup"
+
+TAB_META: dict[str, tuple[str, str, str]] = {
+    TAB_DASHBOARD: (
+        "Обзор / Монитор",
+        "◉",
+        "Системный мониторинг в реальном времени, состояние оптимизации и быстрые действия",
+    ),
+    TAB_STANDARD: (
+        "Очистка",
+        "✦",
+        "Безопасная очистка временных файлов Windows, кэша браузеров, обновлений и корзины",
+    ),
+    TAB_DEEP: (
+        "Оптимизация",
+        "⚡",
+        "34 системных твика производительности с 5 профилями, бэкапом и откатом + обслуживание DISM",
+    ),
+    TAB_DISK_CLEAN: (
+        "Диски",
+        "⛁",
+        "Глубокий поиск и выборочная очистка временных файлов, кэша и логов по логическим дискам",
+    ),
+    TAB_CUSTOM_REMOVE: (
+        "Файлы",
+        "◫",
+        "Выборочное удаление пользовательских файлов и папок с защитой системных путей",
+    ),
+    TAB_UNINSTALLER: (
+        "Программы",
+        "◩",
+        "Удаление установленных программ с поиском и очисткой остаточных папок",
+    ),
+    TAB_STARTUP: (
+        "Автозагрузка",
+        "⚙",
+        "Управление элементами автозагрузки Windows (StartupApproved) без удаления записей",
+    ),
+}
+
+PRESET_COLORS: dict[str, str] = {
+    PRESET_LIGHT: "#10B981",
+    PRESET_BALANCED: "#3B82F6",
+    PRESET_MAX: "#F97316",
+    PRESET_EXTREME: "#F43F5E",
+    PRESET_CUSTOM: theme.TEXT_TECH,
+}
+
 MAX_LOG_LINES = 6000
-FONT_FAMILY = "Segoe UI" if IS_WINDOWS else "DejaVu Sans"
-MONO_FAMILY = "Consolas" if IS_WINDOWS else "DejaVu Sans Mono"
+FONT_FAMILY = theme.FONT_FAMILY
+MONO_FAMILY = theme.MONO_FAMILY
 
 
 def font(size: int = 13, weight: str = "normal") -> ctk.CTkFont:
-    return ctk.CTkFont(family=FONT_FAMILY, size=size, weight=weight)
+    return theme.font(size=size, weight=weight)
 
 
 def mono_font(size: int = 12, weight: str = "normal") -> ctk.CTkFont:
-    return ctk.CTkFont(family=MONO_FAMILY, size=size, weight=weight)
+    return theme.mono_font(size=size, weight=weight)
 
 
-def _apply_windows_cyber_frame(window: tk.Misc) -> None:
-    """Перекрашивает системный заголовок и рамку окна Windows 11 в Cyber-Violet."""
+def _apply_windows_frame(window: tk.Misc) -> None:
+    """Перекрашивает системный заголовок и рамку окна Windows 11 в macOS Dark (#141418)."""
     if not IS_WINDOWS:
         return
     try:
@@ -124,9 +201,9 @@ def _apply_windows_cyber_frame(window: tk.Misc) -> None:
         hwnd = ctypes.windll.user32.GetParent(window.winfo_id()) or window.winfo_id()
         dwmapi = ctypes.windll.dwmapi
         # COLORREF формат: 0x00BBGGRR
-        caption_color = ctypes.c_int(0x00120A0B)  # #0B0A12
-        border_color = ctypes.c_int(0x00ED3A7C)   # #7C3AED
-        text_color = ctypes.c_int(0x00FFF0F3)     # #F3F0FF
+        caption_color = ctypes.c_int(0x00181414)  # #141418
+        border_color = ctypes.c_int(0x003B2F2F)   # #2F2F3B
+        text_color = ctypes.c_int(0x00F7F5F5)     # #F5F5F7
         dark_mode = ctypes.c_int(1)
         dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark_mode), ctypes.sizeof(dark_mode))
         dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption_color), ctypes.sizeof(caption_color))
@@ -136,62 +213,245 @@ def _apply_windows_cyber_frame(window: tk.Misc) -> None:
         pass
 
 
+# ============================================================================
+# Системная телеметрия и очистка Standby-памяти (WinAPI без внешних зависимостей)
+# ============================================================================
+
 class _SystemTelemetry:
-    """Лёгкий считыватель загрузки CPU и RAM через WinAPI без внешних зависимостей."""
+    """Лёгкий считыватель CPU, RAM, частоты CPU и диска C: через WinAPI / stdlib."""
 
     def __init__(self) -> None:
         self._prev_idle: Optional[int] = None
         self._prev_total: Optional[int] = None
+        self.cpu_cores: int = os.cpu_count() or 0
+        self.cpu_mhz: Optional[int] = self._read_cpu_mhz()
 
-    def sample(self) -> tuple[Optional[int], Optional[int]]:
+    @staticmethod
+    def _read_cpu_mhz() -> Optional[int]:
         if not IS_WINDOWS:
-            return None, None
+            return None
+        try:
+            import winreg
+
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+            ) as key:
+                mhz, _ = winreg.QueryValueEx(key, "~MHz")
+                return int(mhz)
+        except Exception:
+            return None
+
+    def cpu_subtitle(self) -> str:
+        parts: list[str] = []
+        if self.cpu_mhz:
+            parts.append(f"{self.cpu_mhz / 1000.0:.2f} ГГц")
+        if self.cpu_cores:
+            parts.append(f"{self.cpu_cores} потоков")
+        return " • ".join(parts) if parts else "Процессор"
+
+    def sample(self) -> dict[str, Any]:
         cpu_pct: Optional[int] = None
         ram_pct: Optional[int] = None
+        ram_used_gb: Optional[float] = None
+        ram_total_gb: Optional[float] = None
+        ram_avail_gb: Optional[float] = None
+
+        if IS_WINDOWS:
+            try:
+                idle_ft = wintypes.FILETIME()
+                kernel_ft = wintypes.FILETIME()
+                user_ft = wintypes.FILETIME()
+                if ctypes.windll.kernel32.GetSystemTimes(
+                    ctypes.byref(idle_ft), ctypes.byref(kernel_ft), ctypes.byref(user_ft)
+                ):
+                    idle = (idle_ft.dwHighDateTime << 32) | idle_ft.dwLowDateTime
+                    kernel = (kernel_ft.dwHighDateTime << 32) | kernel_ft.dwLowDateTime
+                    user = (user_ft.dwHighDateTime << 32) | user_ft.dwLowDateTime
+                    total = kernel + user
+                    if self._prev_idle is not None and self._prev_total is not None:
+                        d_total = total - self._prev_total
+                        d_idle = idle - self._prev_idle
+                        if d_total > 0:
+                            busy = max(0.0, min(100.0, (1.0 - (d_idle / d_total)) * 100.0))
+                            cpu_pct = int(round(busy))
+                    self._prev_idle = idle
+                    self._prev_total = total
+            except Exception:
+                pass
+
+            try:
+                class MEMORYSTATUSEX(ctypes.Structure):
+                    _fields_ = [
+                        ("dwLength", wintypes.DWORD),
+                        ("dwMemoryLoad", wintypes.DWORD),
+                        ("ullTotalPhys", ctypes.c_uint64),
+                        ("ullAvailPhys", ctypes.c_uint64),
+                        ("ullTotalPageFile", ctypes.c_uint64),
+                        ("ullAvailPageFile", ctypes.c_uint64),
+                        ("ullTotalVirtual", ctypes.c_uint64),
+                        ("ullAvailVirtual", ctypes.c_uint64),
+                        ("ullAvailExtendedVirtual", ctypes.c_uint64),
+                    ]
+
+                stat = MEMORYSTATUSEX()
+                stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+                if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                    ram_pct = int(stat.dwMemoryLoad)
+                    gb = 1024.0 ** 3
+                    ram_total_gb = stat.ullTotalPhys / gb
+                    ram_avail_gb = stat.ullAvailPhys / gb
+                    ram_used_gb = max(0.0, ram_total_gb - ram_avail_gb)
+            except Exception:
+                pass
+
+        return {
+            "cpu_pct": cpu_pct,
+            "ram_pct": ram_pct,
+            "ram_used_gb": ram_used_gb,
+            "ram_total_gb": ram_total_gb,
+            "ram_avail_gb": ram_avail_gb,
+        }
+
+    @staticmethod
+    def list_local_disks() -> list[str]:
+        """Возвращает список доступных локальных дисков (например ['C:', 'D:', 'E:'])."""
+        if not IS_WINDOWS:
+            return ["/"]
+        drives: list[str] = []
+        seen: set[str] = set()
         try:
-            idle_ft = wintypes.FILETIME()
-            kernel_ft = wintypes.FILETIME()
-            user_ft = wintypes.FILETIME()
-            if ctypes.windll.kernel32.GetSystemTimes(
-                ctypes.byref(idle_ft), ctypes.byref(kernel_ft), ctypes.byref(user_ft)
-            ):
-                idle = (idle_ft.dwHighDateTime << 32) | idle_ft.dwLowDateTime
-                kernel = (kernel_ft.dwHighDateTime << 32) | kernel_ft.dwLowDateTime
-                user = (user_ft.dwHighDateTime << 32) | user_ft.dwLowDateTime
-                total = kernel + user
-                if self._prev_idle is not None and self._prev_total is not None:
-                    d_total = total - self._prev_total
-                    d_idle = idle - self._prev_idle
-                    if d_total > 0:
-                        busy = max(0.0, min(100.0, (1.0 - (d_idle / d_total)) * 100.0))
-                        cpu_pct = int(round(busy))
-                self._prev_idle = idle
-                self._prev_total = total
+            import psutil  # type: ignore[import-not-found]
+
+            for part in psutil.disk_partitions(all=False):
+                label = part.device.rstrip("\\").upper()
+                if label and label not in seen:
+                    try:
+                        if shutil.disk_usage(part.mountpoint).total > 0:
+                            seen.add(label)
+                            drives.append(label)
+                    except OSError:
+                        continue
+        except Exception:
+            pass
+        if not drives:
+            try:
+                for d in get_logical_disks():
+                    label = d.letter.rstrip("\\").upper()
+                    if label and label not in seen:
+                        seen.add(label)
+                        drives.append(label)
+            except Exception:
+                pass
+        if not drives and hasattr(os, "listdrives"):
+            try:
+                for raw in os.listdrives():
+                    label = raw.rstrip("\\").upper()
+                    if label and label not in seen:
+                        try:
+                            usage = shutil.disk_usage(raw)
+                            if usage.total > 0:
+                                seen.add(label)
+                                drives.append(label)
+                        except OSError:
+                            continue
+            except Exception:
+                pass
+        if not drives:
+            sys_drive = os.environ.get("SystemDrive", "C:").rstrip("\\").upper()
+            drives = [sys_drive or "C:"]
+        return drives
+
+    @staticmethod
+    def sample_disk(drive: Optional[str] = None) -> dict[str, Any]:
+        if IS_WINDOWS:
+            drv = (drive or os.environ.get("SystemDrive", "C:")).rstrip("\\").upper()
+            if not drv.endswith(":"):
+                drv += ":"
+            target = drv + "\\"
+        else:
+            drv = "/"
+            target = "/"
+        try:
+            usage = shutil.disk_usage(target)
+            used = usage.total - usage.free
+            pct = (used / usage.total * 100.0) if usage.total > 0 else 0.0
+            return {
+                "drive": drv,
+                "pct": pct,
+                "free": usage.free,
+                "used": used,
+                "total": usage.total,
+            }
+        except OSError:
+            return {"drive": drv, "pct": None, "free": 0, "used": 0, "total": 0}
+
+
+def _purge_standby_memory(dry_run: bool) -> tuple[bool, str]:
+    """Очистка Standby-списка оперативной памяти Windows через NtSetSystemInformation."""
+    if dry_run:
+        return True, "[Симуляция] Очистка Standby-памяти выполнена в режиме симуляции (память не изменялась)."
+    if not IS_WINDOWS:
+        return False, "Очистка Standby-памяти доступна только в Windows."
+
+    try:
+        # 1. Включаем привилегию SeProfileSingleProcessPrivilege для текущего токена
+        TOKEN_ADJUST_PRIVILEGES = 0x0020
+        TOKEN_QUERY = 0x0008
+        SE_PRIVILEGE_ENABLED = 0x00000002
+
+        class LUID(ctypes.Structure):
+            _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
+
+        class LUID_AND_ATTRIBUTES(ctypes.Structure):
+            _fields_ = [("Luid", LUID), ("Attributes", wintypes.DWORD)]
+
+        class TOKEN_PRIVILEGES(ctypes.Structure):
+            _fields_ = [("PrivilegeCount", wintypes.DWORD), ("Privileges", LUID_AND_ATTRIBUTES * 1)]
+
+        advapi32 = ctypes.windll.advapi32
+        kernel32 = ctypes.windll.kernel32
+        ntdll = ctypes.windll.ntdll
+
+        h_token = wintypes.HANDLE()
+        if not advapi32.OpenProcessToken(
+            kernel32.GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            ctypes.byref(h_token),
+        ):
+            return False, "Не удалось открыть токен процесса (требуются права администратора)."
+
+        try:
+            luid = LUID()
+            if not advapi32.LookupPrivilegeValueW(None, "SeProfileSingleProcessPrivilege", ctypes.byref(luid)):
+                return False, "Не удалось получить привилегию SeProfileSingleProcessPrivilege."
+            tp = TOKEN_PRIVILEGES()
+            tp.PrivilegeCount = 1
+            tp.Privileges[0].Luid = luid
+            tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED
+            advapi32.AdjustTokenPrivileges(h_token, False, ctypes.byref(tp), 0, None, None)
+        finally:
+            kernel32.CloseHandle(h_token)
+
+        # 2. SystemMemoryListInformation (80), MemoryPurgeStandbyList (4)
+        SystemMemoryListInformation = 80
+        MemoryPurgeStandbyList = ctypes.c_int(4)
+        status = ntdll.NtSetSystemInformation(
+            SystemMemoryListInformation,
+            ctypes.byref(MemoryPurgeStandbyList),
+            ctypes.sizeof(MemoryPurgeStandbyList),
+        )
+        # 3. Также аккуратно сжимаем рабочий набор текущего процесса
+        try:
+            kernel32.SetProcessWorkingSetSize(kernel32.GetCurrentProcess(), ctypes.c_size_t(-1), ctypes.c_size_t(-1))
         except Exception:
             pass
 
-        try:
-            class MEMORYSTATUSEX(ctypes.Structure):
-                _fields_ = [
-                    ("dwLength", wintypes.DWORD),
-                    ("dwMemoryLoad", wintypes.DWORD),
-                    ("ullTotalPhys", ctypes.c_uint64),
-                    ("ullAvailPhys", ctypes.c_uint64),
-                    ("ullTotalPageFile", ctypes.c_uint64),
-                    ("ullAvailPageFile", ctypes.c_uint64),
-                    ("ullTotalVirtual", ctypes.c_uint64),
-                    ("ullAvailVirtual", ctypes.c_uint64),
-                    ("ullAvailExtendedVirtual", ctypes.c_uint64),
-                ]
-
-            stat = MEMORYSTATUSEX()
-            stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
-            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
-                ram_pct = int(stat.dwMemoryLoad)
-        except Exception:
-            pass
-
-        return cpu_pct, ram_pct
+        if status == 0:
+            return True, "Кэш Standby-памяти успешно очищен."
+        return False, f"NtSetSystemInformation вернул статус 0x{status & 0xFFFFFFFF:08X} (проверьте права администратора)."
+    except Exception as exc:
+        return False, f"Ошибка очистки Standby-памяти: {exc}"
 
 
 def _debounce_scrollable(widget: ctk.CTkScrollableFrame, delay_ms: int = 120) -> None:
@@ -221,65 +481,18 @@ def _debounce_scrollable(widget: ctk.CTkScrollableFrame, delay_ms: int = 120) ->
     inner.bind("<Configure>", _on_configure)
 
 
-def _setup_treeview_style() -> None:
-    """Кибер-фиолетовый стиль для нативного ttk.Treeview (аппаратная GDI-отрисовка без лагов)."""
-    style = ttk.Style()
-    try:
-        style.theme_use("clam")
-    except tk.TclError:
-        pass
-    style.configure(
-        "Dark.Treeview",
-        background=C["bg"],
-        foreground=C["text"],
-        fieldbackground=C["bg"],
-        borderwidth=0,
-        relief="flat",
-        rowheight=29,
-        font=(FONT_FAMILY, 10),
-    )
-    style.map(
-        "Dark.Treeview",
-        background=[("selected", C["select"])],
-        foreground=[("selected", "#FFFFFF")],
-    )
-    style.configure(
-        "Dark.Treeview.Heading",
-        background="#1E1936",
-        foreground=C["tech"],
-        borderwidth=0,
-        relief="flat",
-        padding=(8, 7),
-        font=(FONT_FAMILY, 10, "bold"),
-    )
-    style.map(
-        "Dark.Treeview.Heading",
-        background=[("active", "#29224A")],
-        foreground=[("active", "#FFFFFF")],
-    )
-    style.layout("Dark.Treeview", [("Dark.Treeview.treearea", {"sticky": "nswe"})])
-    style.configure(
-        "Dark.Vertical.TScrollbar",
-        background=C["accent"],
-        troughcolor=C["panel"],
-        borderwidth=0,
-        arrowcolor=C["tech"],
-        relief="flat",
-    )
-    style.map(
-        "Dark.Vertical.TScrollbar",
-        background=[("active", C["accent_hover"])],
-    )
-
+# ============================================================================
+# Виджеты интерфейса (macOS карточки, живой график CPU/RAM)
+# ============================================================================
 
 class ModuleRow(ctk.CTkFrame):
-    """Карточка модуля: чекбокс, описание, объём."""
+    """macOS-карточка модуля очистки: чекбокс, описание, объём."""
 
     def __init__(self, master: Any, module: BaseModule, accent: str, hover: str) -> None:
         super().__init__(
             master,
             fg_color=C["card"],
-            corner_radius=0,
+            corner_radius=theme.RADIUS_CARD,
             border_width=1,
             border_color=C["border"],
         )
@@ -294,22 +507,23 @@ class ModuleRow(ctk.CTkFrame):
             font=font(13, "bold"),
             fg_color=accent,
             hover_color=hover,
-            border_color=C["glow"],
+            border_color=C["border"],
             checkbox_width=20,
             checkbox_height=20,
+            corner_radius=6,
             text_color=C["text"],
         )
-        self.check.grid(row=0, column=0, sticky="w", padx=12, pady=(10, 2))
+        self.check.grid(row=0, column=0, sticky="w", padx=16, pady=(12, 3))
 
         self.size_label = ctk.CTkLabel(
             self,
             text="—" if module.analyzable else "без анализа",
             font=mono_font(12, "bold"),
-            text_color=C["tech"] if module.analyzable else C["muted"],
+            text_color=C["tech"] if module.analyzable else C["dim"],
             width=150,
             anchor="e",
         )
-        self.size_label.grid(row=0, column=1, sticky="e", padx=12, pady=(10, 2))
+        self.size_label.grid(row=0, column=1, sticky="e", padx=16, pady=(12, 3))
 
         text = module.description
         if module.warning:
@@ -318,12 +532,12 @@ class ModuleRow(ctk.CTkFrame):
             self,
             text=text,
             font=font(11),
-            text_color=C["muted"],
+            text_color=C["secondary"],
             anchor="w",
             justify="left",
-            wraplength=560,
+            wraplength=760,
         )
-        self.desc.grid(row=1, column=0, columnspan=2, sticky="w", padx=(44, 12), pady=(0, 10))
+        self.desc.grid(row=1, column=0, columnspan=2, sticky="w", padx=(46, 16), pady=(0, 12))
 
     @property
     def selected(self) -> bool:
@@ -336,6 +550,242 @@ class ModuleRow(ctk.CTkFrame):
         self.size_label.configure(text=text, text_color=color or C["text"])
 
 
+class LiveHistoryChart(ctk.CTkFrame):
+    """Живой 60-секундный график нагрузки CPU и RAM в стиле iStat Menus на tk.Canvas."""
+
+    def __init__(self, master: Any, max_points: int = 60, **kwargs: Any) -> None:
+        kwargs.setdefault("fg_color", C["card"])
+        kwargs.setdefault("corner_radius", theme.RADIUS_CARD)
+        kwargs.setdefault("border_width", 1)
+        kwargs.setdefault("border_color", C["border"])
+        super().__init__(master, **kwargs)
+
+        self._max_points = max_points
+        self._cpu_history: list[float] = []
+        self._ram_history: list[float] = []
+        self._photo: Optional[Any] = None
+
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=1)
+
+        head = ctk.CTkFrame(self, fg_color="transparent")
+        head.grid(row=0, column=0, sticky="ew", padx=16, pady=(14, 6))
+        head.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            head,
+            text="Нагрузка CPU / RAM за 60 секунд",
+            font=font(13, "bold"),
+            text_color=C["text"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+
+        legend = ctk.CTkFrame(head, fg_color="transparent")
+        legend.grid(row=0, column=1, sticky="e")
+
+        self._cpu_legend = ctk.CTkLabel(
+            legend,
+            text="● CPU --%",
+            font=mono_font(11, "bold"),
+            text_color=theme.ACCENT_PRIMARY,
+        )
+        self._cpu_legend.grid(row=0, column=0, padx=(0, 14))
+
+        self._ram_legend = ctk.CTkLabel(
+            legend,
+            text="● RAM --%",
+            font=mono_font(11, "bold"),
+            text_color=theme.SUCCESS,
+        )
+        self._ram_legend.grid(row=0, column=1)
+
+        self._canvas = tk.Canvas(
+            self,
+            height=138,
+            bg=C["card"],
+            highlightthickness=0,
+            bd=0,
+        )
+        self._canvas.grid(row=1, column=0, sticky="nsew", padx=14, pady=(0, 14))
+        self._canvas.bind("<Configure>", lambda _e: self._render_chart())
+
+    def push_sample(self, cpu_pct: Optional[float], ram_pct: Optional[float]) -> None:
+        if cpu_pct is not None:
+            self._cpu_history.append(max(0.0, min(100.0, float(cpu_pct))))
+            if len(self._cpu_history) > self._max_points:
+                self._cpu_history = self._cpu_history[-self._max_points :]
+            self._cpu_legend.configure(text=f"● CPU {int(round(cpu_pct)):02d}%")
+        if ram_pct is not None:
+            self._ram_history.append(max(0.0, min(100.0, float(ram_pct))))
+            if len(self._ram_history) > self._max_points:
+                self._ram_history = self._ram_history[-self._max_points :]
+            self._ram_legend.configure(text=f"● RAM {int(round(ram_pct)):02d}%")
+        self._render_chart()
+
+    @staticmethod
+    def _catmull_rom_points(points: list[tuple[float, float]], steps: int = 8) -> list[tuple[float, float]]:
+        """Интерполирует ломаную в плавную кривую Catmull-Rom."""
+        n = len(points)
+        if n < 3:
+            return list(points)
+        result: list[tuple[float, float]] = []
+        for i in range(n - 1):
+            p0 = points[max(0, i - 1)]
+            p1 = points[i]
+            p2 = points[i + 1]
+            p3 = points[min(n - 1, i + 2)]
+            for s in range(steps):
+                t = s / float(steps)
+                t2 = t * t
+                t3 = t2 * t
+                x = 0.5 * (
+                    (2 * p1[0])
+                    + (-p0[0] + p2[0]) * t
+                    + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2
+                    + (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3
+                )
+                y = 0.5 * (
+                    (2 * p1[1])
+                    + (-p0[1] + p2[1]) * t
+                    + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2
+                    + (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3
+                )
+                result.append((x, y))
+        result.append(points[-1])
+        return result
+
+    def _render_chart(self) -> None:
+        c = self._canvas
+        if not c.winfo_exists():
+            return
+        c.delete("all")
+        w = max(c.winfo_width(), 240)
+        h = max(c.winfo_height(), 110)
+
+        pad_l = 36
+        pad_r = 12
+        pad_t = 10
+        pad_b = 20
+        plot_w = max(40, w - pad_l - pad_r)
+        plot_h = max(40, h - pad_t - pad_b)
+
+        if _HAS_PIL:
+            ss = 3  # 3x суперсэмплинг + LANCZOS для сглаженных кривых и заливки
+            w_ss, h_ss = w * ss, h * ss
+            pl, pt, pw, ph = pad_l * ss, pad_t * ss, plot_w * ss, plot_h * ss
+            base_y = pt + ph
+
+            bg_rgb = theme._hex_to_rgb(C["card"])
+            img = Image.new("RGBA", (w_ss, h_ss), (*bg_rgb, 255))
+            draw = ImageDraw.Draw(img, "RGBA")
+
+            # Мягкая горизонтальная сетка (0%, 25%, 50%, 75%, 100%)
+            for pct in (0, 25, 50, 75, 100):
+                y = int(round(pt + ph - (pct / 100.0) * ph))
+                grid_col = (44, 44, 56, 255) if pct in (0, 100) else (38, 38, 49, 255)
+                if pct in (0, 100):
+                    draw.line((pl, y, pl + pw, y), fill=grid_col, width=ss)
+                else:
+                    dash_len = 5 * ss
+                    gap_len = 7 * ss
+                    x_cur = pl
+                    while x_cur < pl + pw:
+                        draw.line((x_cur, y, min(pl + pw, x_cur + dash_len), y), fill=grid_col, width=max(1, ss - 1))
+                        x_cur += dash_len + gap_len
+
+            def draw_series_pil(data: list[float], hex_color: str, fill_alpha: int) -> None:
+                if len(data) < 2:
+                    return
+                step_x = pw / max(1, self._max_points - 1)
+                offset = self._max_points - len(data)
+                raw_pts: list[tuple[float, float]] = []
+                for idx, val in enumerate(data):
+                    x = pl + (offset + idx) * step_x
+                    y = pt + ph - (val / 100.0) * ph
+                    raw_pts.append((x, y))
+
+                smooth_pts = self._catmull_rom_points(raw_pts, steps=8)
+                clamped_pts = [(x, max(float(pt), min(float(base_y), y))) for x, y in smooth_pts]
+
+                r, g, b = theme._hex_to_rgb(hex_color)
+                # Мягкая полупрозрачная заливка под кривой
+                poly = [(clamped_pts[0][0], float(base_y))] + clamped_pts + [(clamped_pts[-1][0], float(base_y))]
+                draw.polygon(poly, fill=(r, g, b, fill_alpha))
+
+                # Плавная сглаженная кривая
+                draw.line(clamped_pts, fill=(r, g, b, 255), width=int(round(2.2 * ss)), joint="curve")
+
+                # Аккуратная точка последнего значения
+                lx, ly = clamped_pts[-1]
+                r_outer = 4.2 * ss
+                r_inner = 2.8 * ss
+                draw.ellipse((lx - r_outer, ly - r_outer, lx + r_outer, ly + r_outer), fill=(*bg_rgb, 255))
+                draw.ellipse((lx - r_inner, ly - r_inner, lx + r_inner, ly + r_inner), fill=(r, g, b, 255))
+
+            draw_series_pil(self._ram_history, theme.SUCCESS, fill_alpha=36)
+            draw_series_pil(self._cpu_history, theme.ACCENT_PRIMARY, fill_alpha=46)
+
+            img_aa = img.resize((w, h), Image.Resampling.LANCZOS)
+            self._photo = ImageTk.PhotoImage(img_aa)
+            c.create_image(0, 0, anchor="nw", image=self._photo)
+        else:
+            for pct in (0, 25, 50, 75, 100):
+                y = pad_t + plot_h - (pct / 100.0) * plot_h
+                c.create_line(
+                    pad_l,
+                    y,
+                    pad_l + plot_w,
+                    y,
+                    fill="#2A2A35" if pct in (0, 100) else "#252530",
+                    dash=(2, 4) if pct not in (0, 100) else (),
+                    width=1,
+                )
+
+            def draw_series_tk(data: list[float], color: str) -> None:
+                if len(data) < 2:
+                    return
+                step_x = plot_w / max(1, self._max_points - 1)
+                offset = self._max_points - len(data)
+                pts: list[float] = []
+                for idx, val in enumerate(data):
+                    x = pad_l + (offset + idx) * step_x
+                    y = pad_t + plot_h - (val / 100.0) * plot_h
+                    pts.extend((x, y))
+                c.create_line(*pts, fill=color, width=2.2, smooth=True)
+                lx, ly = pts[-2], pts[-1]
+                c.create_oval(lx - 3.5, ly - 3.5, lx + 3.5, ly + 3.5, fill=color, outline=C["card"], width=1.5)
+
+            draw_series_tk(self._ram_history, theme.SUCCESS)
+            draw_series_tk(self._cpu_history, theme.ACCENT_PRIMARY)
+
+        # Чёткие текстовые подписи осей поверх сглаженного графика
+        for pct in (0, 50, 100):
+            y = pad_t + plot_h - (pct / 100.0) * plot_h
+            c.create_text(
+                pad_l - 6,
+                y,
+                text=f"{pct}%",
+                fill=theme.TEXT_MUTED,
+                font=(MONO_FAMILY, 8),
+                anchor="e",
+            )
+        for label, frac in (("-60с", 0.0), ("-30с", 0.5), ("сейчас", 1.0)):
+            x = pad_l + plot_w * frac
+            anchor = "w" if frac == 0.0 else ("e" if frac == 1.0 else "center")
+            c.create_text(
+                x,
+                h - 6,
+                text=label,
+                fill=theme.TEXT_MUTED,
+                font=(MONO_FAMILY, 8),
+                anchor=anchor,
+            )
+
+
+# ============================================================================
+# Главное приложение
+# ============================================================================
+
 class App(ctk.CTk):
     def __init__(self, admin: bool) -> None:
         super().__init__()
@@ -344,64 +794,96 @@ class App(ctk.CTk):
         self.modules = all_modules()
         self.engine = Engine(self.bus, self.modules)
         self.rows: dict[str, ModuleRow] = {}
+
+        # Состояние навигации и скрываемой консоли
+        self._current_tab: str = TAB_DASHBOARD
+        self._tab_frames: dict[str, ctk.CTkFrame] = {}
+        self._sidebar_btns: dict[str, theme.SidebarButton] = {}
+        self.log_visible: bool = False
+
+        # Состояние операций
         self._busy = False
         self._restore_locked = False
         self._restore_user_choice = True
         self._hidden_skips = 0
         self._analysis_group = "standard"
+        self._last_junk_bytes: Optional[int] = None
+
+        # Автозагрузка
         self._startup_items: list[startup_mod.StartupItem] = []
         self._startup_vars: dict[str, tk.BooleanVar] = {}
         self._startup_by_iid: dict[str, startup_mod.StartupItem] = {}
         self._startup_switches: list[ctk.CTkSwitch] = []
+
+        # Пользовательское удаление файлов
         self._custom_paths: list[str] = []
         self._custom_inspections: dict[str, PathInspection] = {}
         self._custom_selected_path: Optional[str] = None
         self._custom_by_iid: dict[str, str] = {}
         self._custom_row_frames: dict[str, ctk.CTkFrame] = {}
         self._custom_cancel = threading.Event()
+
+        # Деинсталлятор программ
         self._uninst_programs: list[InstalledProgram] = []
         self._uninst_filtered: list[InstalledProgram] = []
         self._uninst_selected: Optional[InstalledProgram] = None
         self._uninst_by_iid: dict[str, InstalledProgram] = {}
         self._uninst_row_frames: list[ctk.CTkFrame] = []
         self._uninst_cancel = threading.Event()
+
+        # Твики оптимизации
         self._tweak_selected: set[str] = set(TWEAK_PRESETS[PRESET_BALANCED])
         self._tweak_statuses: dict[str, str] = {t.id: "unknown" for t in PERF_TWEAKS}
         self._tweak_by_iid: dict[str, str] = {}
         self._tweak_active_id: Optional[str] = PERF_TWEAKS[0].id if PERF_TWEAKS else None
         self._tweak_cancel = threading.Event()
         self._deep_view_mode = "tweaks"
+        self._dash_tweak_running: bool = False
+        self._dash_tweak_total: int = 0
+        self._dash_opt_indeterminate: bool = False
+        self._tweak_tooltip = theme.HoverTooltip(self, wraplength=360)
+        self._tweak_hover_iid: Optional[str] = None
+
+        # Блокируемые виджеты, дебаунс перетаскивания и телеметрия
         self._lockable: list[Any] = []
         self._last_win_size: tuple[int, int] = (-1, -1)
         self._last_win_pos: tuple[int, int] = (-1, -1)
         self._move_defer_until: float = 0.0
         self._telemetry = _SystemTelemetry()
+        self._dash_disks: list[str] = self._telemetry.list_local_disks()
+        self._selected_dash_disk: str = self._dash_disks[0]
+        self._telemetry_tick: int = 0
+        self._indeterminate: bool = False
 
-        _setup_treeview_style()
+        theme.style_treeview()
 
         self.title(f"{__app_name__} {__version__}" + ("" if admin else "  —  ограниченный режим"))
-        self.geometry("1460x890")
-        self.minsize(1280, 750)
+        self.geometry("1420x860")
+        self.minsize(1180, 720)
         self.configure(fg_color=C["bg"])
-        self.grid_columnconfigure(0, weight=11, uniform="cols")
-        self.grid_columnconfigure(1, weight=9, uniform="cols")
-        self.grid_rowconfigure(2, weight=1)
 
-        _apply_windows_cyber_frame(self)
+        # Двухколоночная корневая сетка:
+        # col 0 = Sidebar (224px), col 1 = Divider (1px), col 2 = Main Workspace (weight=1)
+        self.grid_columnconfigure(0, weight=0, minsize=224)
+        self.grid_columnconfigure(1, weight=0, minsize=1)
+        self.grid_columnconfigure(2, weight=1)
+        self.grid_rowconfigure(0, weight=1)
 
-        self._build_header()
-        self._build_admin_banner()
-        self._build_left()
-        self._build_right()
+        _apply_windows_frame(self)
+
+        self._build_sidebar()
+        self._build_workspace()
 
         self._reload_startup()
         self._reload_uninstaller()
-        self._on_tab_change()
+        self._select_tab(TAB_DASHBOARD)
         self._on_dry_toggle()
+        self._update_dashboard_cards()
         self._intro()
+
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(100, self._poll_events)
-        self.after(600, self._update_telemetry_hud)
+        self.after(400, self._update_telemetry)
 
     def _update_dimensions_event(self, event: Any = None) -> None:
         """Игнорируем <Configure>, если изменилась только позиция (x, y) окна."""
@@ -419,115 +901,302 @@ class App(ctk.CTk):
             self._last_win_pos = pos
         super()._update_dimensions_event(event)
 
-    def _update_telemetry_hud(self) -> None:
+    def _update_telemetry(self) -> None:
         if not self.winfo_exists():
             return
         if time.monotonic() >= self._move_defer_until:
-            cpu_pct, ram_pct = self._telemetry.sample()
-            cpu_txt = f"{cpu_pct:02d}%" if cpu_pct is not None else "--%"
-            ram_txt = f"{ram_pct:02d}%" if ram_pct is not None else "--%"
-            self.telemetry_label.configure(text=f"CPU {cpu_txt}  │  RAM {ram_txt}")
-        self.after(2000, self._update_telemetry_hud)
+            sample = self._telemetry.sample()
+            cpu_pct = sample["cpu_pct"]
+            ram_pct = sample["ram_pct"]
+            ram_used = sample["ram_used_gb"]
+            ram_total = sample["ram_total_gb"]
 
-    # ================================================================ layout
-    def _build_header(self) -> None:
-        header = ctk.CTkFrame(
+            # Обновляем круговые индикаторы и график на Дашборде
+            if cpu_pct is not None:
+                self.dash_cpu_gauge.set_value(cpu_pct, subtext=self._telemetry.cpu_subtitle())
+            if ram_pct is not None:
+                ram_sub = (
+                    f"{ram_used:.1f} / {ram_total:.1f} ГБ"
+                    if (ram_used is not None and ram_total is not None)
+                    else "Оперативная память"
+                )
+                self.dash_ram_gauge.set_value(ram_pct, subtext=ram_sub)
+
+            self.dash_history_chart.push_sample(cpu_pct, ram_pct)
+
+            # Выбранный локальный диск обновляем при первом тике и далее каждые 10 секунд
+            if self._telemetry_tick % 10 == 0:
+                self._refresh_dash_disk(animate=(self._telemetry_tick > 0))
+            self._telemetry_tick += 1
+
+        self.after(1000, self._update_telemetry)
+
+    # ================================================================ layout: Sidebar
+    def _build_sidebar(self) -> None:
+        sidebar = ctk.CTkFrame(
             self,
-            fg_color=C["panel"],
+            width=224,
+            fg_color=C["sidebar"],
             corner_radius=0,
-            height=66,
-            border_width=1,
-            border_color=C["border"],
         )
-        header.grid(row=0, column=0, columnspan=2, sticky="ew")
-        header.grid_columnconfigure(2, weight=1)
+        sidebar.grid(row=0, column=0, sticky="nsew")
+        sidebar.grid_propagate(False)
+        sidebar.grid_columnconfigure(0, weight=1)
+        sidebar.grid_rowconfigure(2, weight=1)
 
-        brand_wrap = ctk.CTkFrame(header, fg_color="transparent")
-        brand_wrap.grid(row=0, column=0, padx=(18, 10), pady=12, sticky="w")
+        # Вертикальная разделительная линия 1px (#2A2A34)
+        divider = tk.Frame(self, width=1, bg=C["divider"], highlightthickness=0, bd=0)
+        divider.grid(row=0, column=1, sticky="ns")
+
+        # Логотип приложения вверху сайдбара
+        brand = ctk.CTkFrame(sidebar, fg_color="transparent")
+        brand.grid(row=0, column=0, sticky="ew", padx=16, pady=(20, 14))
+        brand.grid_columnconfigure(1, weight=1)
+
+        logo_icon = ctk.CTkLabel(
+            brand,
+            text="◈",
+            width=36,
+            height=36,
+            corner_radius=10,
+            fg_color=C["accent"],
+            text_color="#FFFFFF",
+            font=font(18, "bold"),
+        )
+        logo_icon.grid(row=0, column=0, rowspan=2, padx=(0, 10), sticky="w")
 
         ctk.CTkLabel(
-            brand_wrap,
-            text="◈ PC OPTIMIZER // CORE",
-            font=mono_font(19, "bold"),
+            brand,
+            text=__app_name__,
+            font=font(15, "bold"),
             text_color=C["text"],
-        ).grid(row=0, column=0, sticky="w")
+            anchor="w",
+        ).grid(row=0, column=1, sticky="sw")
 
-        ver_badge = ctk.CTkFrame(
-            brand_wrap,
-            fg_color=C["accent_soft"],
-            border_width=1,
-            border_color=C["glow"],
-            corner_radius=6,
-        )
-        ver_badge.grid(row=0, column=1, padx=(10, 0), sticky="w")
         ctk.CTkLabel(
-            ver_badge,
-            text=f"v{__version__} CYBER",
-            font=mono_font(10, "bold"),
-            text_color=C["tech"],
-        ).grid(row=0, column=0, padx=8, pady=2)
+            brand,
+            text=f"v{__version__} • Pro Utility",
+            font=mono_font(10),
+            text_color=C["secondary"],
+            anchor="w",
+        ).grid(row=1, column=1, sticky="nw")
 
-        # Живой HUD-монитор CPU / RAM
-        hud_pill = ctk.CTkFrame(
-            header,
-            fg_color=C["term_bg"],
+        # Разделитель под логотипом
+        tk.Frame(sidebar, height=1, bg=C["divider"]).grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 10))
+
+        # Навигация (вертикальный список SidebarButton)
+        nav = ctk.CTkFrame(sidebar, fg_color="transparent")
+        nav.grid(row=2, column=0, sticky="nsew", padx=10, pady=2)
+        nav.grid_columnconfigure(0, weight=1)
+
+        nav_order = [
+            (TAB_DASHBOARD, None, C["accent"]),
+            (TAB_STANDARD, None, C["accent"]),
+            (TAB_DEEP, str(len(PERF_TWEAKS)), C["accent"]),
+            (TAB_DISK_CLEAN, None, C["accent"]),
+            (TAB_CUSTOM_REMOVE, None, C["accent"]),
+            (TAB_UNINSTALLER, None, C["accent"]),
+            (TAB_STARTUP, None, C["accent"]),
+        ]
+        for idx, (key, badge, accent_col) in enumerate(nav_order):
+            title, icon, _desc = TAB_META[key]
+            btn = theme.SidebarButton(
+                nav,
+                text=title,
+                icon=icon,
+                badge=badge,
+                badge_color="#2D3347",
+                badge_text_color=C["tech"],
+                accent_color=accent_col,
+                active=(key == TAB_DASHBOARD),
+                command=lambda k=key: self._select_tab(k),
+            )
+            btn.grid(row=idx, column=0, sticky="ew", pady=2)
+            self._sidebar_btns[key] = btn
+
+        # Нижний блок сайдбара: права администратора + переключатель Dry-Run
+        footer = ctk.CTkFrame(sidebar, fg_color="transparent")
+        footer.grid(row=3, column=0, sticky="ew", padx=12, pady=(8, 16))
+        footer.grid_columnconfigure(0, weight=1)
+
+        tk.Frame(footer, height=1, bg=C["divider"]).grid(row=0, column=0, sticky="ew", pady=(0, 12))
+
+        # Индикатор прав администратора
+        admin_bg = "#172A20" if self.admin else "#2D191B"
+        admin_col = C["ok"] if self.admin else C["err"]
+        admin_txt = "● Администратор" if self.admin else "● Обычный режим"
+        role_card = ctk.CTkFrame(
+            footer,
+            fg_color=admin_bg,
+            border_width=1,
+            border_color=admin_col,
+            corner_radius=theme.RADIUS_BUTTON,
+        )
+        role_card.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+        role_card.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(
+            role_card,
+            text=admin_txt,
+            font=mono_font(11, "bold"),
+            text_color=admin_col,
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w", padx=10, pady=7)
+
+        # Компактный переключатель Симуляция (Dry-Run)
+        dry_card = ctk.CTkFrame(
+            footer,
+            fg_color=C["card"],
             border_width=1,
             border_color=C["border"],
-            corner_radius=6,
+            corner_radius=theme.RADIUS_BUTTON,
         )
-        hud_pill.grid(row=0, column=1, padx=8, pady=12, sticky="w")
-        self.telemetry_label = ctk.CTkLabel(
-            hud_pill,
-            text="CPU --%  │  RAM --%",
-            font=mono_font(11, "bold"),
-            text_color=C["tech"],
-        )
-        self.telemetry_label.grid(row=0, column=0, padx=12, pady=5)
-
-        self.dry_badge = ctk.CTkLabel(header, text="", font=mono_font(11, "bold"), text_color=C["warn"])
-        self.dry_badge.grid(row=0, column=2, padx=10, sticky="e")
+        dry_card.grid(row=2, column=0, sticky="ew")
+        dry_card.grid_columnconfigure(0, weight=1)
 
         self.dry_var = tk.BooleanVar(value=not self.admin)
         self.dry_switch = ctk.CTkSwitch(
-            header,
+            dry_card,
             text="Симуляция (Dry-Run)",
             variable=self.dry_var,
             command=self._on_dry_toggle,
-            font=font(12, "bold"),
-            fg_color=C["card"],
-            button_color=C["tech"],
+            font=font(11, "bold"),
+            fg_color="#323240",
+            button_color="#F5F5F7",
             button_hover_color="#FFFFFF",
             progress_color=C["warn"],
             text_color=C["text"],
+            switch_width=36,
+            switch_height=18,
         )
-        self.dry_switch.grid(row=0, column=3, padx=12)
+        self.dry_switch.grid(row=0, column=0, sticky="ew", padx=10, pady=9)
         self._lockable.append(self.dry_switch)
 
-        badge_text, badge_color, badge_bg = (
-            ("● ADMIN ACCESS", C["ok"], "#0D2B22")
-            if self.admin
-            else ("● USER MODE", C["err"], "#31101C")
+    # ================================================================ layout: Workspace
+    def _build_workspace(self) -> None:
+        self._workspace = ctk.CTkFrame(self, fg_color=C["bg"], corner_radius=0)
+        self._workspace.grid(row=0, column=2, sticky="nsew")
+        self._workspace.grid_columnconfigure(0, weight=1)
+        self._workspace.grid_rowconfigure(2, weight=1)
+
+        # 0. Верхняя полоса заголовка текущей вкладки
+        self._build_topbar()
+
+        # 1. Опциональный баннер прав администратора
+        self._build_admin_banner()
+
+        # 2. Основная область (слева контент 100% ширины, справа скрываемая консоль)
+        self._body = ctk.CTkFrame(self._workspace, fg_color="transparent")
+        self._body.grid(row=2, column=0, sticky="nsew", padx=20, pady=(8, 8))
+        self._body.grid_columnconfigure(0, weight=1)
+        self._body.grid_columnconfigure(1, weight=0, minsize=0)
+        self._body.grid_rowconfigure(0, weight=1)
+
+        # Левая колонка тела (вкладки + карточка точки восстановления)
+        self._main_col = ctk.CTkFrame(self._body, fg_color="transparent")
+        self._main_col.grid(row=0, column=0, sticky="nsew")
+        self._main_col.grid_columnconfigure(0, weight=1)
+        self._main_col.grid_rowconfigure(0, weight=1)
+
+        self._tab_container = ctk.CTkFrame(self._main_col, fg_color="transparent")
+        self._tab_container.grid(row=0, column=0, sticky="nsew")
+        self._tab_container.grid_columnconfigure(0, weight=1)
+        self._tab_container.grid_rowconfigure(0, weight=1)
+
+        # Создаём все 7 вкладок
+        for key in (
+            TAB_DASHBOARD,
+            TAB_STANDARD,
+            TAB_DEEP,
+            TAB_DISK_CLEAN,
+            TAB_CUSTOM_REMOVE,
+            TAB_UNINSTALLER,
+            TAB_STARTUP,
+        ):
+            frame = ctk.CTkFrame(self._tab_container, fg_color="transparent")
+            frame.grid(row=0, column=0, sticky="nsew")
+            frame.grid_remove()
+            self._tab_frames[key] = frame
+
+        self._build_dashboard_tab(self._tab_frames[TAB_DASHBOARD])
+        self._build_standard_tab(self._tab_frames[TAB_STANDARD])
+        self._build_deep_tab(self._tab_frames[TAB_DEEP])
+        self._build_disk_clean_tab(self._tab_frames[TAB_DISK_CLEAN])
+        self._build_custom_remove_tab(self._tab_frames[TAB_CUSTOM_REMOVE])
+        self._build_uninstaller_tab(self._tab_frames[TAB_UNINSTALLER])
+        self._build_startup_tab(self._tab_frames[TAB_STARTUP])
+
+        # Карточка точки восстановления (показывается на рабочих вкладках, скрыта на Дашборде)
+        self._build_restore_card()
+
+        # Правая скрываемая панель консоли логов (по умолчанию скрыта: self.log_visible = False)
+        self._build_log_panel()
+
+        # 3. Компактная нижняя панель статуса
+        self._build_status_bar()
+
+    def _build_topbar(self) -> None:
+        topbar = ctk.CTkFrame(self._workspace, fg_color="transparent")
+        topbar.grid(row=0, column=0, sticky="ew", padx=20, pady=(16, 4))
+        topbar.grid_columnconfigure(0, weight=1)
+
+        title_wrap = ctk.CTkFrame(topbar, fg_color="transparent")
+        title_wrap.grid(row=0, column=0, sticky="w")
+
+        self.page_title_label = ctk.CTkLabel(
+            title_wrap,
+            text="Обзор / Монитор",
+            font=font(21, "bold"),
+            text_color=C["text"],
+            anchor="w",
         )
-        role_pill = ctk.CTkFrame(
-            header,
-            fg_color=badge_bg,
-            border_width=1,
-            border_color=badge_color,
-            corner_radius=6,
+        self.page_title_label.grid(row=0, column=0, sticky="w")
+
+        self.page_subtitle_label = ctk.CTkLabel(
+            title_wrap,
+            text="",
+            font=font(12),
+            text_color=C["secondary"],
+            anchor="w",
         )
-        role_pill.grid(row=0, column=4, padx=(4, 18), pady=12)
-        ctk.CTkLabel(
-            role_pill,
-            text=badge_text,
+        self.page_subtitle_label.grid(row=1, column=0, sticky="w", pady=(1, 0))
+
+        right_controls = ctk.CTkFrame(topbar, fg_color="transparent")
+        right_controls.grid(row=0, column=1, sticky="e")
+
+        self.dry_badge = ctk.CTkLabel(
+            right_controls,
+            text="",
             font=mono_font(11, "bold"),
-            text_color=badge_color,
-        ).grid(row=0, column=0, padx=10, pady=5)
+            text_color=C["warn"],
+        )
+        self.dry_badge.grid(row=0, column=0, padx=(0, 12))
+
+        self.log_toggle_top_btn = ctk.CTkButton(
+            right_controls,
+            text=">_ Консоль логов: ВЫКЛ",
+            height=34,
+            corner_radius=theme.RADIUS_BUTTON,
+            font=mono_font(11, "bold"),
+            fg_color=C["card"],
+            hover_color=C["card_hover"],
+            border_width=1,
+            border_color=C["border"],
+            text_color=C["secondary"],
+            command=self._toggle_log_panel,
+        )
+        self.log_toggle_top_btn.grid(row=0, column=1)
 
     def _build_admin_banner(self) -> None:
         if self.admin:
             return
-        banner = ctk.CTkFrame(self, fg_color="#2A0F1D", border_color=C["err"], border_width=1, corner_radius=8)
-        banner.grid(row=1, column=0, columnspan=2, sticky="ew", padx=16, pady=(10, 0))
+        banner = ctk.CTkFrame(
+            self._workspace,
+            fg_color="#2B161A",
+            border_color=C["err"],
+            border_width=1,
+            corner_radius=theme.RADIUS_CARD,
+        )
+        banner.grid(row=1, column=0, sticky="ew", padx=20, pady=(6, 2))
         banner.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(
             banner,
@@ -539,98 +1208,960 @@ class App(ctk.CTk):
                 "Программа запущена без прав администратора. Доступны только анализ и режим симуляции: "
                 "очистка системных папок, DISM, точка восстановления и изменения автозагрузки требуют повышения прав."
             ),
-            wraplength=950,
-        ).grid(row=0, column=0, sticky="w", padx=14, pady=10)
+            wraplength=760,
+        ).grid(row=0, column=0, sticky="w", padx=16, pady=10)
         ctk.CTkButton(
             banner,
             text="Перезапустить от имени администратора",
+            height=34,
+            corner_radius=theme.RADIUS_BUTTON,
             font=font(12, "bold"),
             fg_color=C["err"],
             hover_color=C["err_hover"],
             command=self._restart_as_admin,
         ).grid(row=0, column=1, padx=14, pady=10)
 
-    def _build_left(self) -> None:
-        left = ctk.CTkFrame(self, fg_color="transparent")
-        left.grid(row=2, column=0, sticky="nsew", padx=(16, 8), pady=12)
-        left.grid_columnconfigure(0, weight=1)
-        left.grid_rowconfigure(0, weight=1)
-
-        self.tabs = ctk.CTkTabview(
-            left,
-            fg_color=C["panel"],
+    def _build_restore_card(self) -> None:
+        self._safety_card = ctk.CTkFrame(
+            self._main_col,
+            fg_color=C["card"],
             border_width=1,
             border_color=C["border"],
-            segmented_button_fg_color=C["term_bg"],
-            segmented_button_unselected_color=C["card"],
-            segmented_button_unselected_hover_color="#25203D",
-            segmented_button_selected_color=C["accent"],
-            segmented_button_selected_hover_color=C["accent_hover"],
-            text_color=C["text"],
-            command=self._on_tab_change,
-            corner_radius=10,
+            corner_radius=theme.RADIUS_CARD,
         )
-        self.tabs._segmented_button.configure(font=font(12, "bold"))
-        self.tabs.grid(row=0, column=0, sticky="nsew")
-        self._build_standard_tab(self.tabs.add(TAB_STANDARD))
-        self._build_deep_tab(self.tabs.add(TAB_DEEP))
-        self._build_disk_clean_tab(self.tabs.add(TAB_DISK_CLEAN))
-        self._build_custom_remove_tab(self.tabs.add(TAB_CUSTOM_REMOVE))
-        self._build_uninstaller_tab(self.tabs.add(TAB_UNINSTALLER))
-        self._build_startup_tab(self.tabs.add(TAB_STARTUP))
-
-        # --- безопасность: точка восстановления ---
-        safety = ctk.CTkFrame(
-            left,
-            fg_color=C["panel"],
-            border_width=1,
-            border_color=C["border"],
-            corner_radius=10,
-        )
-        safety.grid(row=1, column=0, sticky="ew", pady=(10, 0))
-        safety.grid_columnconfigure(0, weight=1)
+        self._safety_card.grid(row=1, column=0, sticky="ew", pady=(10, 0))
+        self._safety_card.grid_columnconfigure(0, weight=1)
 
         self.restore_var = tk.BooleanVar(value=True)
         self.restore_cb = ctk.CTkCheckBox(
-            safety,
+            self._safety_card,
             text="Создать точку восстановления перед запуском",
             variable=self.restore_var,
-            font=font(13, "bold"),
+            font=font(12, "bold"),
             fg_color=C["ok"],
             hover_color=C["ok"],
-            border_color=C["glow"],
+            border_color=C["border"],
+            corner_radius=6,
             text_color=C["text"],
             text_color_disabled=C["text"],
         )
-        self.restore_cb.grid(row=0, column=0, sticky="w", padx=14, pady=(12, 2))
+        self.restore_cb.grid(row=0, column=0, sticky="w", padx=16, pady=(10, 2))
+
         self.restore_note = ctk.CTkLabel(
-            safety,
+            self._safety_card,
             text="",
             font=font(11),
             text_color=C["warn"],
             anchor="w",
             justify="left",
-            wraplength=580,
+            wraplength=820,
         )
-        self.restore_note.grid(row=1, column=0, sticky="w", padx=44)
+        self.restore_note.grid(row=1, column=0, sticky="w", padx=46)
 
         self.bypass_var = tk.BooleanVar(value=True)
         self.bypass_cb = ctk.CTkCheckBox(
-            safety,
+            self._safety_card,
             variable=self.bypass_var,
-            font=font(12),
+            font=font(11),
             fg_color=C["accent"],
             hover_color=C["accent_hover"],
             border_color=C["border"],
-            text_color=C["muted"],
+            corner_radius=6,
+            text_color=C["secondary"],
             text="Временно снять лимит Windows «1 точка в 24 ч» (параметр реестра затем восстанавливается)",
         )
-        self.bypass_cb.grid(row=2, column=0, sticky="w", padx=14, pady=(4, 12))
+        self.bypass_cb.grid(row=2, column=0, sticky="w", padx=16, pady=(3, 10))
         self._lockable.append(self.bypass_cb)
 
+    def _build_log_panel(self) -> None:
+        self._log_panel = ctk.CTkFrame(
+            self._body,
+            width=430,
+            fg_color=C["card"],
+            border_width=1,
+            border_color=C["border"],
+            corner_radius=theme.RADIUS_CARD,
+        )
+        self._log_panel.grid(row=0, column=1, sticky="nsew", padx=(14, 0))
+        self._log_panel.grid_propagate(False)
+        self._log_panel.grid_columnconfigure(0, weight=1)
+        self._log_panel.grid_rowconfigure(1, weight=1)
+
+        head = ctk.CTkFrame(self._log_panel, fg_color="transparent")
+        head.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 6))
+        head.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            head,
+            text=">_ Консоль событий",
+            font=mono_font(12, "bold"),
+            text_color=C["text"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+
+        ctk.CTkButton(
+            head,
+            text="✕",
+            width=28,
+            height=26,
+            corner_radius=8,
+            font=font(12, "bold"),
+            fg_color="transparent",
+            hover_color=C["card_hover"],
+            text_color=C["secondary"],
+            command=self._toggle_log_panel,
+        ).grid(row=0, column=1, sticky="e")
+
+        self.log_box = ctk.CTkTextbox(
+            self._log_panel,
+            font=mono_font(11),
+            fg_color=C["term_bg"],
+            text_color=C["text"],
+            wrap="word",
+            corner_radius=theme.RADIUS_BUTTON,
+            border_width=1,
+            border_color=C["border"],
+            scrollbar_button_color="#3A3A48",
+            scrollbar_button_hover_color=C["accent"],
+        )
+        self.log_box.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 8))
+        for level, color in LOG_COLORS.items():
+            self.log_box.tag_config(level, foreground=color)
+        self.log_box.tag_config("time", foreground=theme.TEXT_MUTED)
+        self.log_box.configure(state="disabled")
+
+        tools = ctk.CTkFrame(self._log_panel, fg_color="transparent")
+        tools.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 8))
+        tools.grid_columnconfigure(0, weight=1)
+
+        self.show_skips_var = tk.BooleanVar(value=False)
+        ctk.CTkCheckBox(
+            tools,
+            text="Показывать пропуски",
+            variable=self.show_skips_var,
+            font=font(11),
+            fg_color=C["accent"],
+            hover_color=C["accent_hover"],
+            border_color=C["border"],
+            text_color=C["secondary"],
+            checkbox_width=16,
+            checkbox_height=16,
+            corner_radius=5,
+        ).grid(row=0, column=0, sticky="w")
+
+        ctk.CTkButton(
+            tools,
+            text="Очистить лог",
+            width=96,
+            height=28,
+            corner_radius=8,
+            font=font(11),
+            fg_color=C["surface_alt"],
+            hover_color=C["card_hover"],
+            border_width=1,
+            border_color=C["border"],
+            text_color=C["text"],
+            command=self._clear_log,
+        ).grid(row=0, column=1, padx=(6, 4))
+
+        ctk.CTkButton(
+            tools,
+            text="Файл лога",
+            width=86,
+            height=28,
+            corner_radius=8,
+            font=font(11),
+            fg_color=C["surface_alt"],
+            hover_color=C["card_hover"],
+            border_width=1,
+            border_color=C["border"],
+            text_color=C["text"],
+            command=self._open_log_file,
+        ).grid(row=0, column=2)
+
+        self.summary_sub = ctk.CTkLabel(
+            self._log_panel,
+            text="Совет: начните с «Анализ» или включите симуляцию.",
+            font=font(11),
+            text_color=C["secondary"],
+            anchor="w",
+            justify="left",
+            wraplength=390,
+        )
+        self.summary_sub.grid(row=3, column=0, sticky="ew", padx=14, pady=(0, 12))
+
+        # По умолчанию консоль скрыта с главного экрана
+        self._log_panel.grid_remove()
+
+    def _build_status_bar(self) -> None:
+        bar = ctk.CTkFrame(
+            self._workspace,
+            fg_color=C["sidebar"],
+            border_width=1,
+            border_color=C["divider"],
+            corner_radius=0,
+            height=46,
+        )
+        bar.grid(row=3, column=0, sticky="ew")
+        bar.grid_columnconfigure(2, weight=1)
+
+        self.status_label = ctk.CTkLabel(
+            bar,
+            text="▸ Готово к работе",
+            font=mono_font(11, "bold"),
+            text_color=C["text"],
+            anchor="w",
+        )
+        self.status_label.grid(row=0, column=0, sticky="w", padx=(18, 12), pady=10)
+
+        self.progress = ctk.CTkProgressBar(
+            bar,
+            width=180,
+            height=7,
+            corner_radius=theme.RADIUS_PILL,
+            fg_color="#2C2C38",
+            progress_color=C["accent"],
+            mode="determinate",
+        )
+        self.progress.grid(row=0, column=1, padx=(0, 14), pady=10)
+        self.progress.set(0)
+
+        self.summary_label = ctk.CTkLabel(
+            bar,
+            text="Освобождено: 0 Б  •  Модулей: 0",
+            font=mono_font(11),
+            text_color=C["secondary"],
+            anchor="w",
+        )
+        self.summary_label.grid(row=0, column=2, sticky="w", padx=(0, 10), pady=10)
+
+        self.stop_btn = ctk.CTkButton(
+            bar,
+            text="Стоп",
+            width=74,
+            height=28,
+            corner_radius=8,
+            font=font(11, "bold"),
+            fg_color=C["card"],
+            hover_color=C["err_hover"],
+            border_width=1,
+            border_color=C["border"],
+            text_color=C["secondary"],
+            state="disabled",
+            command=self._stop,
+        )
+        self.stop_btn.grid(row=0, column=3, padx=(0, 16), pady=8)
+
+    def _toggle_log_panel(self) -> None:
+        self.log_visible = not self.log_visible
+        if self.log_visible:
+            self._body.grid_columnconfigure(1, weight=0, minsize=430)
+            self._log_panel.grid(row=0, column=1, sticky="nsew", padx=(14, 0))
+            label = ">_ Консоль логов: ВКЛ"
+            fg = C["accent_soft"]
+            border = C["accent"]
+            txt = C["text"]
+        else:
+            self._log_panel.grid_remove()
+            self._body.grid_columnconfigure(1, weight=0, minsize=0)
+            label = ">_ Консоль логов: ВЫКЛ"
+            fg = C["card"]
+            border = C["border"]
+            txt = C["secondary"]
+
+        self.log_toggle_top_btn.configure(text=label, fg_color=fg, border_color=border, text_color=txt)
+
+    def _select_tab(self, key: str) -> None:
+        self._current_tab = key
+        for tab_key, frame in self._tab_frames.items():
+            if tab_key == key:
+                frame.grid()
+            else:
+                frame.grid_remove()
+        for tab_key, btn in self._sidebar_btns.items():
+            btn.set_active(tab_key == key)
+
+        title, _icon, subtitle = TAB_META[key]
+        self.page_title_label.configure(text=title)
+        self.page_subtitle_label.configure(text=subtitle)
+
+        # На Дашборде скрываем карточку точки восстановления для чистоты мониторинга
+        if key == TAB_DASHBOARD:
+            self._safety_card.grid_remove()
+        else:
+            self._safety_card.grid(row=1, column=0, sticky="ew", pady=(10, 0))
+
+        self._on_tab_change()
+
+    # ================================================================ TAB 0: Dashboard
+    def _build_dashboard_tab(self, tab: Any) -> None:
+        tab.grid_columnconfigure(0, weight=1)
+        tab.grid_rowconfigure(0, weight=1)
+
+        scroll = ctk.CTkScrollableFrame(
+            tab,
+            fg_color="transparent",
+            corner_radius=0,
+            scrollbar_button_color="#3A3A48",
+            scrollbar_button_hover_color=C["accent"],
+        )
+        scroll.grid(row=0, column=0, sticky="nsew")
+        scroll.grid_columnconfigure(0, weight=1)
+        _debounce_scrollable(scroll)
+
+        # ---- Верхний ряд: 3 крупных CircularGauge (CPU, RAM + Standby, Disk C:) ----
+        gauges_row = ctk.CTkFrame(scroll, fg_color="transparent")
+        gauges_row.grid(row=0, column=0, sticky="ew", pady=(0, 14))
+        for col in range(3):
+            gauges_row.grid_columnconfigure(col, weight=1, uniform="dash_top")
+
+        # 1. CPU Gauge
+        self.dash_cpu_gauge = theme.CircularGauge(
+            gauges_row,
+            label="CPU",
+            value=0,
+            subtext=self._telemetry.cpu_subtitle(),
+            size=142,
+            ring_width=11,
+        )
+        self.dash_cpu_gauge.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+
+        # 2. RAM Gauge + кнопка быстрой очистки Standby-памяти
+        ram_wrap = ctk.CTkFrame(
+            gauges_row,
+            fg_color=C["card"],
+            corner_radius=theme.RADIUS_CARD,
+            border_width=1,
+            border_color=C["border"],
+        )
+        ram_wrap.grid(row=0, column=1, sticky="nsew", padx=4)
+        ram_wrap.grid_columnconfigure(0, weight=1)
+
+        self.dash_ram_gauge = theme.CircularGauge(
+            ram_wrap,
+            label="RAM",
+            value=0,
+            subtext="Оперативная память",
+            size=132,
+            ring_width=11,
+            fg_color=C["card"],
+            border_width=0,
+            corner_radius=0,
+            hover_enabled=False,
+        )
+        self.dash_ram_gauge.grid(row=0, column=0, sticky="ew", padx=6, pady=(2, 0))
+
+        self.dash_standby_btn = ctk.CTkButton(
+            ram_wrap,
+            text="Очистить Standby-память",
+            height=30,
+            corner_radius=theme.RADIUS_BUTTON,
+            font=font(11, "bold"),
+            fg_color=C["accent_soft"],
+            hover_color=C["accent"],
+            border_width=1,
+            border_color=C["accent"],
+            text_color=C["text"],
+            command=self._start_standby_clean,
+        )
+        self.dash_standby_btn.grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 12))
+        self._lockable.append(self.dash_standby_btn)
+
+        # 3. Локальный диск с компактным селектором разделов в правом верхнем углу карточки
+        disk_wrap = ctk.CTkFrame(
+            gauges_row,
+            fg_color=C["card"],
+            corner_radius=theme.RADIUS_CARD,
+            border_width=1,
+            border_color=C["border"],
+        )
+        disk_wrap.grid(row=0, column=2, sticky="nsew", padx=(8, 0))
+        disk_wrap.grid_columnconfigure(0, weight=1)
+
+        disk_top = ctk.CTkFrame(disk_wrap, fg_color="transparent")
+        disk_top.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 0))
+        disk_top.grid_columnconfigure(0, weight=1)
+
+        self.dash_disk_selector: Any
+        if len(self._dash_disks) <= 4:
+            self.dash_disk_selector = ctk.CTkSegmentedButton(
+                disk_top,
+                values=list(self._dash_disks),
+                command=self._on_dash_disk_change,
+                height=24,
+                corner_radius=8,
+                font=mono_font(10, "bold"),
+                fg_color=C["surface_alt"],
+                unselected_color=C["surface_alt"],
+                unselected_hover_color=C["card_hover"],
+                selected_color=C["accent"],
+                selected_hover_color=C["accent_hover"],
+                text_color=C["text"],
+            )
+            self.dash_disk_selector.set(self._selected_dash_disk)
+            self.dash_disk_selector.grid(row=0, column=1, sticky="e")
+        else:
+            self.dash_disk_selector = ctk.CTkOptionMenu(
+                disk_top,
+                values=list(self._dash_disks),
+                command=self._on_dash_disk_change,
+                height=24,
+                width=78,
+                corner_radius=8,
+                font=mono_font(10, "bold"),
+                fg_color=C["surface_alt"],
+                button_color=C["accent"],
+                button_hover_color=C["accent_hover"],
+                dropdown_fg_color=C["card"],
+                dropdown_hover_color=C["card_hover"],
+                text_color=C["text"],
+            )
+            self.dash_disk_selector.set(self._selected_dash_disk)
+            self.dash_disk_selector.grid(row=0, column=1, sticky="e")
+
+        self.dash_disk_gauge = theme.CircularGauge(
+            disk_wrap,
+            label=f"DISK {self._selected_dash_disk}",
+            value=0,
+            subtext="Локальный том",
+            size=132,
+            ring_width=11,
+            fg_color=C["card"],
+            border_width=0,
+            corner_radius=0,
+            hover_enabled=False,
+        )
+        self.dash_disk_gauge.grid(row=1, column=0, sticky="ew", padx=6, pady=(0, 6))
+
+        # ---- Средний ряд: 3 карточки быстрого состояния ----
+        mid_row = ctk.CTkFrame(scroll, fg_color="transparent")
+        mid_row.grid(row=1, column=0, sticky="ew", pady=(0, 14))
+        for col in range(3):
+            mid_row.grid_columnconfigure(col, weight=1, uniform="dash_mid")
+
+        # Карточка 1: Статус оптимизации и селектор профиля
+        opt_card = ctk.CTkFrame(
+            mid_row,
+            fg_color=C["card"],
+            corner_radius=theme.RADIUS_CARD,
+            border_width=1,
+            border_color=C["border"],
+        )
+        opt_card.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        opt_card.grid_columnconfigure(0, weight=1)
+
+        opt_head = ctk.CTkFrame(opt_card, fg_color="transparent")
+        opt_head.grid(row=0, column=0, sticky="ew", padx=14, pady=(14, 6))
+        opt_head.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(
+            opt_head,
+            text="⚡ Статус оптимизации",
+            font=font(12, "bold"),
+            text_color=C["secondary"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+
+        self.dash_opt_profile_menu = theme.PresetDropdown(
+            opt_head,
+            values=[PRESET_LIGHT, PRESET_BALANCED, PRESET_MAX, PRESET_EXTREME],
+            initial=PRESET_BALANCED,
+            colors=PRESET_COLORS,
+            command=self._on_dash_profile_change,
+            width=152,
+            height=26,
+            font_size=10,
+        )
+        self.dash_opt_profile_menu.grid(row=0, column=1, sticky="e")
+        self._lockable.append(self.dash_opt_profile_menu)
+
+        self.dash_opt_val = ctk.CTkLabel(
+            opt_card,
+            text=f"{len(self._tweak_selected)} / {len(PERF_TWEAKS)}",
+            font=mono_font(22, "bold"),
+            text_color=C["text"],
+            anchor="w",
+        )
+        self.dash_opt_val.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 2))
+
+        self.dash_opt_sub = ctk.CTkLabel(
+            opt_card,
+            text="Выбрано твиков • статус не проверен",
+            font=font(11),
+            text_color=C["dim"],
+            anchor="w",
+        )
+        self.dash_opt_sub.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 8))
+
+        # Встроенный прогресс-бар оптимизации внутри карточки (скрыт в покое)
+        self.dash_opt_progress_wrap = ctk.CTkFrame(opt_card, fg_color="transparent")
+        self.dash_opt_progress_wrap.grid(row=3, column=0, sticky="ew", padx=14, pady=(0, 8))
+        self.dash_opt_progress_wrap.grid_columnconfigure(0, weight=1)
+
+        self.dash_opt_progress_label = ctk.CTkLabel(
+            self.dash_opt_progress_wrap,
+            text="Применение: 0/0…",
+            font=mono_font(10, "bold"),
+            text_color=C["tech"],
+            anchor="w",
+        )
+        self.dash_opt_progress_label.grid(row=0, column=0, sticky="ew", pady=(0, 3))
+
+        self.dash_opt_progress_bar = ctk.CTkProgressBar(
+            self.dash_opt_progress_wrap,
+            height=6,
+            corner_radius=theme.RADIUS_PILL,
+            fg_color="#2C2C38",
+            progress_color=C["accent"],
+            mode="determinate",
+        )
+        self.dash_opt_progress_bar.set(0.0)
+        self.dash_opt_progress_bar.grid(row=1, column=0, sticky="ew")
+        self.dash_opt_progress_wrap.grid_remove()
+
+        opt_btns = ctk.CTkFrame(opt_card, fg_color="transparent")
+        opt_btns.grid(row=4, column=0, sticky="ew", padx=14, pady=(0, 14))
+        opt_btns.grid_columnconfigure(0, weight=3)
+        opt_btns.grid_columnconfigure(1, weight=2)
+
+        self.dash_opt_run_btn = ctk.CTkButton(
+            opt_btns,
+            text="Оптимизировать",
+            height=30,
+            corner_radius=theme.RADIUS_BUTTON,
+            font=font(11, "bold"),
+            fg_color=C["accent"],
+            hover_color=C["accent_hover"],
+            text_color="#FFFFFF",
+            command=self._on_dash_optimize_click,
+        )
+        self.dash_opt_run_btn.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+        self.dash_open_opt_btn = ctk.CTkButton(
+            opt_btns,
+            text="Настроить →",
+            height=30,
+            corner_radius=theme.RADIUS_BUTTON,
+            font=font(11, "bold"),
+            fg_color=C["surface_alt"],
+            hover_color=C["card_hover"],
+            border_width=1,
+            border_color=C["border"],
+            text_color=C["text"],
+            command=lambda: self._select_tab(TAB_DEEP),
+        )
+        self.dash_open_opt_btn.grid(row=0, column=1, sticky="ew")
+        self._lockable.append(self.dash_opt_run_btn)
+
+        # Карточка 2: Найдено мусора + Быстрое сканирование
+        junk_card = ctk.CTkFrame(
+            mid_row,
+            fg_color=C["card"],
+            corner_radius=theme.RADIUS_CARD,
+            border_width=1,
+            border_color=C["border"],
+        )
+        junk_card.grid(row=0, column=1, sticky="nsew", padx=4)
+        junk_card.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            junk_card,
+            text="✦ Найдено мусора",
+            font=font(12, "bold"),
+            text_color=C["secondary"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(14, 6))
+
+        self.dash_junk_val = ctk.CTkLabel(
+            junk_card,
+            text="Не сканировалось",
+            font=mono_font(20, "bold"),
+            text_color=C["text"],
+            anchor="w",
+        )
+        self.dash_junk_val.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 2))
+
+        self.dash_junk_sub = ctk.CTkLabel(
+            junk_card,
+            text="Временные файлы, кэш и корзина",
+            font=font(11),
+            text_color=C["dim"],
+            anchor="w",
+        )
+        self.dash_junk_sub.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 10))
+
+        junk_btns = ctk.CTkFrame(junk_card, fg_color="transparent")
+        junk_btns.grid(row=3, column=0, sticky="ew", padx=14, pady=(0, 14))
+        junk_btns.grid_columnconfigure(0, weight=1)
+        junk_btns.grid_columnconfigure(1, weight=1)
+
+        self.dash_scan_btn = ctk.CTkButton(
+            junk_btns,
+            text="Быстрое сканирование",
+            height=30,
+            corner_radius=theme.RADIUS_BUTTON,
+            font=font(11, "bold"),
+            fg_color=C["accent"],
+            hover_color=C["accent_hover"],
+            text_color="#FFFFFF",
+            command=lambda: self._start_analysis("standard"),
+        )
+        self.dash_scan_btn.grid(row=0, column=0, columnspan=2, sticky="ew")
+
+        self.dash_clean_btn = ctk.CTkButton(
+            junk_btns,
+            text="Очистить",
+            height=30,
+            corner_radius=theme.RADIUS_BUTTON,
+            font=font(11, "bold"),
+            fg_color=theme.SUCCESS,
+            hover_color="#24B448",
+            text_color="#0B1F11",
+            command=lambda: self._start_execute("standard"),
+        )
+        self.dash_clean_btn.grid(row=0, column=1, sticky="ew", padx=(6, 0))
+        self.dash_clean_btn.grid_remove()
+        self._lockable += [self.dash_scan_btn, self.dash_clean_btn]
+
+        # Карточка 3: Активных элементов автозагрузки (StatCard)
+        self.dash_startup_card = theme.StatCard(
+            mid_row,
+            title="Автозагрузка",
+            value="—",
+            subtitle="Загрузка списка…",
+            icon="⚙",
+            accent=theme.SUCCESS,
+            mode="progress",
+            progress=0.0,
+        )
+        self.dash_startup_card.grid(row=0, column=2, sticky="nsew", padx=(8, 0))
+        self.dash_startup_btn = ctk.CTkButton(
+            self.dash_startup_card,
+            text="Управлять автозагрузкой →",
+            height=30,
+            corner_radius=theme.RADIUS_BUTTON,
+            font=font(11, "bold"),
+            fg_color=C["surface_alt"],
+            hover_color=C["card_hover"],
+            border_width=1,
+            border_color=C["border"],
+            text_color=C["text"],
+            command=lambda: self._select_tab(TAB_STARTUP),
+        )
+        self.dash_startup_btn.grid(row=4, column=0, sticky="ew", padx=14, pady=(0, 12))
+
+        # ---- Нижний ряд: живой график 60с + быстрая панель оптимизации ----
+        bot_row = ctk.CTkFrame(scroll, fg_color="transparent")
+        bot_row.grid(row=2, column=0, sticky="ew")
+        bot_row.grid_columnconfigure(0, weight=7)
+        bot_row.grid_columnconfigure(1, weight=4)
+
+        self.dash_history_chart = LiveHistoryChart(bot_row, max_points=60)
+        self.dash_history_chart.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+
+        quick_card = ctk.CTkFrame(
+            bot_row,
+            fg_color=C["card"],
+            corner_radius=theme.RADIUS_CARD,
+            border_width=1,
+            border_color=C["border"],
+        )
+        quick_card.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+        quick_card.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            quick_card,
+            text="Быстрая оптимизация",
+            font=font(13, "bold"),
+            text_color=C["text"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w", padx=16, pady=(14, 4))
+
+        ctk.CTkLabel(
+            quick_card,
+            text="Выберите готовый профиль твиков Windows:",
+            font=font(11),
+            text_color=C["secondary"],
+            anchor="w",
+        ).grid(row=1, column=0, sticky="w", padx=16, pady=(0, 10))
+
+        self.dash_profile_menu = theme.PresetDropdown(
+            quick_card,
+            values=[PRESET_LIGHT, PRESET_BALANCED, PRESET_MAX, PRESET_EXTREME],
+            initial=PRESET_BALANCED,
+            colors=PRESET_COLORS,
+            command=self._on_dash_profile_change,
+            width=220,
+            height=34,
+            font_size=12,
+        )
+        self.dash_profile_menu.grid(row=2, column=0, sticky="ew", padx=16, pady=(0, 8))
+        self._lockable.append(self.dash_profile_menu)
+
+        self.dash_profile_desc = ctk.CTkLabel(
+            quick_card,
+            text=PRESET_DESCRIPTIONS.get(PRESET_BALANCED, ""),
+            font=font(11),
+            text_color=C["dim"],
+            anchor="w",
+            justify="left",
+            wraplength=290,
+        )
+        self.dash_profile_desc.grid(row=3, column=0, sticky="ew", padx=16, pady=(0, 12))
+
+        self.dash_optimize_btn = ctk.CTkButton(
+            quick_card,
+            text="⚡ Оптимизировать",
+            height=40,
+            corner_radius=theme.RADIUS_BUTTON,
+            font=font(13, "bold"),
+            fg_color=C["accent"],
+            hover_color=C["accent_hover"],
+            text_color="#FFFFFF",
+            command=self._on_dash_optimize_click,
+        )
+        self.dash_optimize_btn.grid(row=4, column=0, sticky="ew", padx=16, pady=(0, 14))
+        self._lockable.append(self.dash_optimize_btn)
+
+    def _on_dash_optimize_click(self) -> None:
+        """Запуск оптимизации с Дашборда с обязательным macOS-предупреждением для тяжёлых профилей/твиков."""
+        preset = self.tweak_preset_var.get()
+        has_heavy = any(
+            t.level in ("aggressive", "extreme")
+            for t in PERF_TWEAKS
+            if t.id in self._tweak_selected
+        )
+        if preset in (PRESET_MAX, PRESET_EXTREME) or has_heavy:
+            self._show_heavy_preset_modal(preset)
+            return
+        self._start_tweak_apply(skip_confirm=False, from_dashboard=True)
+
+    def _show_heavy_preset_modal(self, preset: str) -> None:
+        """Кастомное модальное окно в стиле macOS с предупреждением о серьёзных системных изменениях."""
+        dlg = ctk.CTkToplevel(self)
+        dlg.title(f"Предупреждение: профиль «{preset}»")
+        dlg.configure(fg_color=C["card"])
+        dlg.resizable(False, False)
+        dlg.transient(self)
+        dlg.grab_set()
+        _apply_windows_frame(dlg)
+
+        width, height = 520, 328
+        self.update_idletasks()
+        px = self.winfo_rootx() + max(20, (self.winfo_width() - width) // 2)
+        py = self.winfo_rooty() + max(20, (self.winfo_height() - height) // 2)
+        dlg.geometry(f"{width}x{height}+{px}+{py}")
+
+        shell = ctk.CTkFrame(
+            dlg,
+            fg_color=C["card"],
+            corner_radius=theme.RADIUS_CARD,
+            border_width=1,
+            border_color=C["border"],
+        )
+        shell.pack(fill="both", expand=True, padx=10, pady=10)
+        shell.grid_columnconfigure(0, weight=1)
+
+        accent_col = theme.EXTREME if preset == PRESET_EXTREME else theme.WARNING
+        dry_suffix = " • Dry-Run" if self.dry_var.get() else ""
+        ctk.CTkLabel(
+            shell,
+            text=f"⚠ Профиль «{preset}» ({len(self._tweak_selected)} твиков){dry_suffix}",
+            font=font(16, "bold"),
+            text_color=accent_col,
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w", padx=20, pady=(18, 8))
+
+        body_text = (
+            "Выбранный набор включает агрессивные/экстремальные системные изменения Windows:\n"
+            "• Отключение изоляции ядра (VBS / HVCI) и аппаратных митигаций Spectre/Meltdown\n"
+            "• Отключение энергосбережения GPU, PCIe, USB и сетевых адаптеров (NIC)\n"
+            "• Глубокая настройка планировщика, служб Windows и параметров реестра\n\n"
+            "Перед применением будет создана точка восстановления системы и сохранён "
+            "бэкап optimization_backup.json для полного отката."
+        )
+        ctk.CTkLabel(
+            shell,
+            text=body_text,
+            font=font(12),
+            text_color=C["text"],
+            justify="left",
+            anchor="w",
+            wraplength=460,
+        ).grid(row=1, column=0, sticky="ew", padx=20, pady=(0, 16))
+
+        btn_row = ctk.CTkFrame(shell, fg_color="transparent")
+        btn_row.grid(row=2, column=0, sticky="ew", padx=20, pady=(4, 18))
+        btn_row.grid_columnconfigure(0, weight=1)
+        btn_row.grid_columnconfigure(1, weight=1)
+
+        def on_review() -> None:
+            dlg.destroy()
+            self._select_tab(TAB_DEEP)
+            if preset in TWEAK_PRESETS:
+                self.tweak_preset_var.set(preset)
+                self._on_tweak_preset_change(preset)
+            else:
+                self._render_tweaks_tree()
+                self._update_tweak_summary()
+
+        def on_apply_now() -> None:
+            dlg.destroy()
+            self._start_tweak_apply(skip_confirm=True, from_dashboard=True)
+
+        ctk.CTkButton(
+            btn_row,
+            text="Ознакомиться со списком",
+            height=38,
+            corner_radius=theme.RADIUS_BUTTON,
+            font=font(12, "bold"),
+            fg_color=C["surface_alt"],
+            hover_color=C["card_hover"],
+            border_width=1,
+            border_color=C["border"],
+            text_color=C["text"],
+            command=on_review,
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 8))
+
+        ctk.CTkButton(
+            btn_row,
+            text="Применить сразу",
+            height=38,
+            corner_radius=theme.RADIUS_BUTTON,
+            font=font(12, "bold"),
+            fg_color=accent_col,
+            hover_color=C["err_hover"],
+            text_color="#FFFFFF",
+            command=on_apply_now,
+        ).grid(row=0, column=1, sticky="ew", padx=(8, 0))
+
+    def _on_dash_disk_change(self, drive: str) -> None:
+        self._selected_dash_disk = drive
+        self._refresh_dash_disk(animate=True)
+
+    def _refresh_dash_disk(self, animate: bool = True) -> None:
+        disk = self._telemetry.sample_disk(self._selected_dash_disk)
+        self.dash_disk_gauge.set_label(f"DISK {disk['drive']}")
+        if disk["pct"] is not None:
+            self.dash_disk_gauge.set_value(
+                disk["pct"],
+                subtext=f"Свободно {format_size(disk['free'])} / {format_size(disk['total'])}",
+                animate=animate,
+            )
+        else:
+            self.dash_disk_gauge.set_value(None, subtext="Диск недоступен", animate=False)
+
+    def _on_dash_profile_change(self, value: str) -> None:
+        if self._busy:
+            return
+        self.tweak_preset_var.set(value)
+        self._on_tweak_preset_change(value)
+
+    def _update_dashboard_cards(self) -> None:
+        preset = self.tweak_preset_var.get()
+        if preset in (PRESET_LIGHT, PRESET_BALANCED, PRESET_MAX, PRESET_EXTREME):
+            self.dash_opt_profile_menu.set(preset)
+            self.dash_profile_menu.set(preset)
+        else:
+            self.dash_opt_profile_menu.set(preset)
+        self.dash_profile_desc.configure(text=PRESET_DESCRIPTIONS.get(preset, ""))
+
+        applied_n = sum(1 for s in self._tweak_statuses.values() if s == "applied")
+        known_n = sum(1 for s in self._tweak_statuses.values() if s != "unknown")
+        self.dash_opt_val.configure(text=f"{len(self._tweak_selected)} / {len(PERF_TWEAKS)}")
+        if known_n:
+            self.dash_opt_sub.configure(text=f"Активно в системе: {applied_n} из {len(PERF_TWEAKS)}")
+        else:
+            self.dash_opt_sub.configure(text=f"Выбрано в профиле • всего {len(PERF_TWEAKS)} твиков")
+
+        if self._last_junk_bytes is not None:
+            has_junk = self._last_junk_bytes > 0
+            self.dash_junk_val.configure(
+                text=format_size(self._last_junk_bytes),
+                text_color=C["warn"] if self._last_junk_bytes > 512 * 1024 * 1024 else C["ok"],
+            )
+            if has_junk:
+                self.dash_junk_sub.configure(text="Готово к очистке прямо сейчас")
+                dry = bool(self.dry_var.get())
+                clean_lbl = (
+                    f"Симулировать ({format_size(self._last_junk_bytes)})"
+                    if dry
+                    else f"Очистить ({format_size(self._last_junk_bytes)})"
+                )
+                self.dash_scan_btn.configure(
+                    text="Сканировать",
+                    fg_color=C["surface_alt"],
+                    hover_color=C["card_hover"],
+                    border_width=1,
+                    border_color=C["border"],
+                    text_color=C["text"],
+                )
+                self.dash_scan_btn.grid(row=0, column=0, columnspan=1, sticky="ew")
+                self.dash_clean_btn.configure(text=clean_lbl)
+                self.dash_clean_btn.grid(row=0, column=1, sticky="ew", padx=(6, 0))
+            else:
+                self.dash_junk_sub.configure(text="Система чиста — временный мусор не найден")
+                self.dash_clean_btn.grid_remove()
+                self.dash_scan_btn.configure(
+                    text="Быстрое сканирование",
+                    fg_color=C["accent"],
+                    hover_color=C["accent_hover"],
+                    border_width=0,
+                    text_color="#FFFFFF",
+                )
+                self.dash_scan_btn.grid(row=0, column=0, columnspan=2, sticky="ew")
+
+        total_st = len(self._startup_items)
+        enabled_st = sum(1 for i in self._startup_items if i.enabled)
+        high_st = sum(1 for i in self._startup_items if i.enabled and i.impact == "Высокое")
+        ratio = (enabled_st / total_st) if total_st > 0 else 0.0
+        st_color = C["err"] if high_st >= 3 else (C["warn"] if high_st > 0 else C["ok"])
+        self.dash_startup_card.set_value(
+            f"{enabled_st} из {total_st}",
+            subtitle=f"Высокое влияние: {high_st}" if total_st else "Элементы автозагрузки не найдены",
+            progress=ratio,
+            accent=st_color,
+        )
+        if TAB_STARTUP in self._sidebar_btns:
+            self._sidebar_btns[TAB_STARTUP].set_badge(str(enabled_st) if total_st else None)
+
+    def _start_standby_clean(self) -> None:
+        dry = bool(self.dry_var.get())
+        if not dry and not self.admin:
+            messagebox.showerror(
+                __app_name__,
+                "Для очистки Standby-памяти нужны права администратора.\n"
+                "Перезапустите программу от имени администратора или включите симуляцию.",
+            )
+            return
+
+        before = self._telemetry.sample()
+        self._set_busy(True, "Симуляция очистки RAM…" if dry else "Очистка Standby-памяти…")
+        self._set_progress(None, None)
+
+        def worker() -> None:
+            ok, msg = _purge_standby_memory(dry_run=dry)
+            after = self._telemetry.sample()
+            delta_txt = ""
+            if ok and not dry and before["ram_avail_gb"] is not None and after["ram_avail_gb"] is not None:
+                diff_mb = (after["ram_avail_gb"] - before["ram_avail_gb"]) * 1024.0
+                if diff_mb > 1.0:
+                    delta_txt = f" (освобождено ~{diff_mb:.0f} МБ)"
+            full_msg = f"{msg}{delta_txt}"
+            self.bus.log(full_msg, Level.OK if ok else Level.WARN)
+            self.bus.queue.put(("standby_done", {"ok": ok, "message": full_msg}))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    # ================================================================ Helper bars & lists
     def _action_bar(self, parent: Any, row: int) -> ctk.CTkFrame:
-        bar = ctk.CTkFrame(parent, fg_color="transparent")
-        bar.grid(row=row, column=0, sticky="ew", pady=(8, 2))
+        bar = ctk.CTkFrame(
+            parent,
+            fg_color=C["card"],
+            corner_radius=theme.RADIUS_CARD,
+            border_width=1,
+            border_color=C["border"],
+        )
+        bar.grid(row=row, column=0, sticky="ew", pady=(10, 0))
         bar.grid_columnconfigure(1, weight=1)
         return bar
 
@@ -639,72 +2170,91 @@ class App(ctk.CTk):
             parent,
             fg_color="transparent",
             corner_radius=0,
-            scrollbar_button_color=C["accent"],
-            scrollbar_button_hover_color=C["accent_hover"],
+            scrollbar_button_color="#3A3A48",
+            scrollbar_button_hover_color=C["accent"],
         )
         scroll.grid(row=row, column=0, sticky="nsew")
         scroll.grid_columnconfigure(0, weight=1)
         _debounce_scrollable(scroll)
         for module in (m for m in self.modules if m.group == group and m.key != "disk_cleaner"):
             card = ModuleRow(scroll, module, accent, hover)
-            card.grid(sticky="ew", pady=4, padx=2)
+            card.grid(sticky="ew", pady=5, padx=2)
             self.rows[module.key] = card
 
+    # ================================================================ TAB 1: Очистка
     def _build_standard_tab(self, tab: Any) -> None:
         tab.grid_columnconfigure(0, weight=1)
         tab.grid_rowconfigure(0, weight=1)
         self._module_list(tab, "standard", C["accent"], C["accent_hover"], 0)
 
+        opt_card = ctk.CTkFrame(
+            tab,
+            fg_color=C["card"],
+            corner_radius=theme.RADIUS_CARD,
+            border_width=1,
+            border_color=C["border"],
+        )
+        opt_card.grid(row=1, column=0, sticky="ew", pady=(8, 0))
         self.temp_age_var = tk.BooleanVar(value=True)
         cb = ctk.CTkCheckBox(
-            tab,
+            opt_card,
             variable=self.temp_age_var,
             font=font(12),
             fg_color=C["accent"],
             hover_color=C["accent_hover"],
             border_color=C["border"],
-            text_color=C["muted"],
+            corner_radius=6,
+            text_color=C["secondary"],
             text="Не трогать файлы TEMP моложе 24 ч (защита идущих установок)",
         )
-        cb.grid(row=1, column=0, sticky="w", padx=4, pady=(6, 0))
+        cb.grid(row=0, column=0, sticky="w", padx=16, pady=10)
         self._lockable.append(cb)
 
         bar = self._action_bar(tab, 2)
         self.std_total = ctk.CTkLabel(bar, text="Найдено: —", font=mono_font(12, "bold"), text_color=C["tech"])
-        self.std_total.grid(row=0, column=0, sticky="w", padx=4)
+        self.std_total.grid(row=0, column=0, sticky="w", padx=16, pady=12)
         b1 = ctk.CTkButton(
             bar,
             text="Анализ",
             width=130,
-            height=38,
+            height=36,
+            corner_radius=theme.RADIUS_BUTTON,
             font=font(13, "bold"),
-            fg_color=C["card"],
-            hover_color="#25203D",
+            fg_color=C["surface_alt"],
+            hover_color=C["card_hover"],
             border_width=1,
-            border_color=C["glow"],
-            text_color=C["tech"],
+            border_color=C["border"],
+            text_color=C["text"],
             command=lambda: self._start_analysis("standard"),
         )
-        b1.grid(row=0, column=2, padx=6)
+        b1.grid(row=0, column=2, padx=(6, 8), pady=10)
         self.std_run_btn = ctk.CTkButton(
             bar,
             text="Очистить",
-            width=170,
-            height=38,
+            width=180,
+            height=36,
+            corner_radius=theme.RADIUS_BUTTON,
             font=font(13, "bold"),
             fg_color=C["accent"],
             hover_color=C["accent_hover"],
             command=lambda: self._start_execute("standard"),
         )
-        self.std_run_btn.grid(row=0, column=3, padx=(0, 4))
+        self.std_run_btn.grid(row=0, column=3, padx=(0, 14), pady=10)
         self._lockable += [b1, self.std_run_btn]
 
+    # ================================================================ TAB 2: Оптимизация
     def _build_deep_tab(self, tab: Any) -> None:
         tab.grid_columnconfigure(0, weight=1)
         tab.grid_rowconfigure(1, weight=1)
 
-        header = tk.Frame(tab, bg=C["panel"])
-        header.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        header = ctk.CTkFrame(
+            tab,
+            fg_color=C["card"],
+            corner_radius=theme.RADIUS_CARD,
+            border_width=1,
+            border_color=C["border"],
+        )
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 10))
         header.grid_columnconfigure(0, weight=1)
 
         self.tweak_preset_var = tk.StringVar(value=PRESET_BALANCED)
@@ -714,81 +2264,100 @@ class App(ctk.CTk):
             variable=self.tweak_preset_var,
             command=self._on_tweak_preset_change,
             font=font(12, "bold"),
-            fg_color=C["term_bg"],
-            unselected_color=C["card"],
-            unselected_hover_color="#25203D",
-            selected_color=C["deep"],
-            selected_hover_color=C["deep_hover"],
+            corner_radius=theme.RADIUS_BUTTON,
+            fg_color=C["surface_alt"],
+            unselected_color=C["surface_alt"],
+            unselected_hover_color=C["card_hover"],
+            selected_color=C["accent"],
+            selected_hover_color=C["accent_hover"],
+            text_color=C["text"],
         )
-        self.tweak_preset_seg.grid(row=0, column=0, sticky="w", padx=(2, 8), pady=(2, 2))
+        self.tweak_preset_seg.grid(row=0, column=0, sticky="w", padx=14, pady=(12, 4))
         self._lockable.append(self.tweak_preset_seg)
 
         self.deep_mode_btn = ctk.CTkButton(
             header,
             text="DISM / Кэш →",
-            width=124,
-            height=30,
+            width=130,
+            height=32,
+            corner_radius=theme.RADIUS_BUTTON,
             font=font(11, "bold"),
-            fg_color=C["card"],
-            hover_color="#25203D",
+            fg_color=C["surface_alt"],
+            hover_color=C["card_hover"],
             border_width=1,
-            border_color=C["glow"],
+            border_color=C["border"],
             text_color=C["tech"],
             command=self._toggle_deep_view,
         )
-        self.deep_mode_btn.grid(row=0, column=1, sticky="e", padx=(0, 2), pady=(2, 2))
+        self.deep_mode_btn.grid(row=0, column=1, sticky="e", padx=14, pady=(12, 4))
         self._lockable.append(self.deep_mode_btn)
 
         self.tweak_summary_label = ctk.CTkLabel(
             header,
             text="",
             font=font(11),
-            text_color=C["muted"],
+            text_color=C["secondary"],
             anchor="w",
             justify="left",
-            wraplength=660,
+            wraplength=860,
         )
-        self.tweak_summary_label.grid(row=1, column=0, columnspan=2, sticky="w", padx=4, pady=(2, 2))
+        self.tweak_summary_label.grid(row=1, column=0, columnspan=2, sticky="w", padx=16, pady=(2, 12))
 
-        # ---- Панель 1: Центр оптимизации быстродействия (твики на ttk.Treeview) ----
-        self._tweaks_panel = tk.Frame(tab, bg=C["panel"])
+        # ---- Панель 1: Центр оптимизации быстродействия (34 твика) ----
+        self._tweaks_panel = ctk.CTkFrame(tab, fg_color="transparent")
         self._tweaks_panel.grid(row=1, column=0, sticky="nsew")
         self._tweaks_panel.grid_columnconfigure(0, weight=1)
         self._tweaks_panel.grid_rowconfigure(0, weight=1)
 
-        tree_wrap = tk.Frame(self._tweaks_panel, bg=C["bg"], highlightthickness=1, highlightbackground=C["border"])
-        tree_wrap.grid(row=0, column=0, sticky="nsew")
+        tree_card = ctk.CTkFrame(
+            self._tweaks_panel,
+            fg_color=C["card"],
+            corner_radius=theme.RADIUS_CARD,
+            border_width=1,
+            border_color=C["border"],
+        )
+        tree_card.grid(row=0, column=0, sticky="nsew")
+        tree_card.grid_columnconfigure(0, weight=1)
+        tree_card.grid_rowconfigure(0, weight=1)
+
+        tree_wrap = tk.Frame(tree_card, bg=C["card"], highlightthickness=0, bd=0)
+        tree_wrap.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
         tree_wrap.grid_columnconfigure(0, weight=1)
         tree_wrap.grid_rowconfigure(0, weight=1)
 
         self.tweaks_tree = ttk.Treeview(
             tree_wrap,
-            columns=("check", "title", "level", "status"),
+            columns=("check", "title", "info", "level", "status"),
             show="headings",
             selectmode="browse",
             style="Dark.Treeview",
         )
         self.tweaks_tree.heading("check", text="Вкл", anchor="center")
         self.tweaks_tree.heading("title", text="Параметр оптимизации", anchor="w")
+        self.tweaks_tree.heading("info", text="ⓘ", anchor="center")
         self.tweaks_tree.heading("level", text="Уровень", anchor="center")
         self.tweaks_tree.heading("status", text="Статус", anchor="center")
-        self.tweaks_tree.column("check", width=44, minwidth=44, anchor="center", stretch=False)
-        self.tweaks_tree.column("title", width=360, minwidth=190, anchor="w", stretch=True)
-        self.tweaks_tree.column("level", width=110, minwidth=90, anchor="center", stretch=False)
-        self.tweaks_tree.column("status", width=124, minwidth=95, anchor="center", stretch=False)
+        self.tweaks_tree.column("check", width=50, minwidth=46, anchor="center", stretch=False)
+        self.tweaks_tree.column("title", width=410, minwidth=200, anchor="w", stretch=True)
+        self.tweaks_tree.column("info", width=36, minwidth=34, anchor="center", stretch=False)
+        self.tweaks_tree.column("level", width=124, minwidth=95, anchor="center", stretch=False)
+        self.tweaks_tree.column("status", width=136, minwidth=100, anchor="center", stretch=False)
 
         self.tweaks_tree.tag_configure(
-            "category", background="#1C1633", foreground=C["tech"], font=(FONT_FAMILY, 10, "bold")
+            "category", background=C["sidebar"], foreground=C["tech"], font=(FONT_FAMILY, 10, "bold")
         )
-        self.tweaks_tree.tag_configure("safe", foreground=TWEAK_LEVEL_META["safe"]["color"])
-        self.tweaks_tree.tag_configure("moderate", foreground=TWEAK_LEVEL_META["moderate"]["color"])
-        self.tweaks_tree.tag_configure("aggressive", foreground=TWEAK_LEVEL_META["aggressive"]["color"])
-        self.tweaks_tree.tag_configure("extreme", foreground=TWEAK_LEVEL_META["extreme"]["color"])
+        self.tweaks_tree.tag_configure("safe", foreground=theme.SUCCESS)
+        self.tweaks_tree.tag_configure("moderate", foreground=theme.WARNING)
+        self.tweaks_tree.tag_configure("aggressive", foreground=theme.DANGER)
+        self.tweaks_tree.tag_configure("extreme", foreground=theme.EXTREME)
 
         self.tweaks_tree.bind("<<TreeviewSelect>>", self._on_tweak_select)
         self.tweaks_tree.bind("<ButtonRelease-1>", self._on_tweak_click)
         self.tweaks_tree.bind("<Double-Button-1>", self._on_tweak_double_click)
         self.tweaks_tree.bind("<space>", self._on_tweak_space_key)
+        self.tweaks_tree.bind("<Motion>", self._on_tweak_motion)
+        self.tweaks_tree.bind("<Leave>", self._on_tweak_leave)
+        self.tweaks_tree.bind("<MouseWheel>", self._on_tweak_leave)
 
         tweaks_vsb = ttk.Scrollbar(
             tree_wrap, orient="vertical", command=self.tweaks_tree.yview, style="Dark.Vertical.TScrollbar"
@@ -797,156 +2366,156 @@ class App(ctk.CTk):
         self.tweaks_tree.grid(row=0, column=0, sticky="nsew")
         tweaks_vsb.grid(row=0, column=1, sticky="ns")
 
-        # Нижний HUD-блок подробного описания выбранного твика
-        detail = tk.Frame(self._tweaks_panel, bg=C["card"], highlightthickness=1, highlightbackground=C["border"])
-        detail.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        # Карточка подробного описания выбранного твика
+        detail = ctk.CTkFrame(
+            self._tweaks_panel,
+            fg_color=C["card"],
+            corner_radius=theme.RADIUS_CARD,
+            border_width=1,
+            border_color=C["border"],
+        )
+        detail.grid(row=1, column=0, sticky="ew", pady=(10, 0))
         detail.grid_columnconfigure(0, weight=1)
 
-        detail_head = tk.Frame(detail, bg=C["card"])
-        detail_head.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 2))
+        detail_head = ctk.CTkFrame(detail, fg_color="transparent")
+        detail_head.grid(row=0, column=0, sticky="ew", padx=16, pady=(12, 3))
         detail_head.grid_columnconfigure(0, weight=1)
 
-        self.tweak_detail_title = tk.Label(
-            detail_head, text="", bg=C["card"], fg=C["text"], font=(FONT_FAMILY, 11, "bold"), anchor="w"
+        self.tweak_detail_title = ctk.CTkLabel(
+            detail_head, text="", font=font(13, "bold"), text_color=C["text"], anchor="w"
         )
         self.tweak_detail_title.grid(row=0, column=0, sticky="w")
 
-        self.tweak_detail_meta = tk.Label(
-            detail_head, text="", bg=C["card"], fg=C["muted"], font=(MONO_FAMILY, 9, "bold"), anchor="e"
+        self.tweak_detail_meta = ctk.CTkLabel(
+            detail_head, text="", font=mono_font(11, "bold"), text_color=C["secondary"], anchor="e"
         )
-        self.tweak_detail_meta.grid(row=0, column=1, sticky="e", padx=(8, 0))
+        self.tweak_detail_meta.grid(row=0, column=1, sticky="e", padx=(10, 0))
 
-        self.tweak_detail_desc = tk.Label(
+        self.tweak_detail_desc = ctk.CTkLabel(
             detail,
             text="",
-            bg=C["card"],
-            fg=C["muted"],
-            font=(FONT_FAMILY, 9),
+            font=font(11),
+            text_color=C["secondary"],
             anchor="w",
             justify="left",
-            wraplength=640,
+            wraplength=840,
         )
-        self.tweak_detail_desc.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
+        self.tweak_detail_desc.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 12))
 
-        tweak_bar = tk.Frame(self._tweaks_panel, bg=C["panel"])
-        tweak_bar.grid(row=2, column=0, sticky="ew", pady=(8, 2))
-        tweak_bar.grid_columnconfigure(1, weight=1)
+        tweak_bar = self._action_bar(self._tweaks_panel, 2)
 
         self.tweak_analyze_btn = ctk.CTkButton(
             tweak_bar,
             text="Анализ статуса",
-            width=164,
-            height=38,
+            width=160,
+            height=36,
+            corner_radius=theme.RADIUS_BUTTON,
             font=font(12, "bold"),
-            fg_color=C["card"],
-            hover_color="#25203D",
+            fg_color=C["surface_alt"],
+            hover_color=C["card_hover"],
             border_width=1,
-            border_color=C["glow"],
-            text_color=C["tech"],
+            border_color=C["border"],
+            text_color=C["text"],
             command=self._start_tweak_analysis,
         )
-        self.tweak_analyze_btn.grid(row=0, column=0, sticky="w", padx=(0, 6))
+        self.tweak_analyze_btn.grid(row=0, column=0, sticky="w", padx=14, pady=10)
 
         self.tweak_restore_btn = ctk.CTkButton(
             tweak_bar,
             text="Откатить изменения",
-            width=164,
-            height=38,
+            width=170,
+            height=36,
+            corner_radius=theme.RADIUS_BUTTON,
             font=font(12, "bold"),
-            fg_color=C["card"],
-            hover_color="#31101C",
+            fg_color="#2B161A",
+            hover_color="#3E1D23",
             border_width=1,
             border_color=C["err"],
-            text_color="#FDA4AF",
+            text_color="#FCA5A5",
             command=self._start_tweak_restore,
         )
-        self.tweak_restore_btn.grid(row=0, column=2, padx=6)
+        self.tweak_restore_btn.grid(row=0, column=2, padx=(6, 8), pady=10)
 
         self.deep_run_btn = ctk.CTkButton(
             tweak_bar,
             text="Применить оптимизацию",
-            width=225,
-            height=38,
+            width=220,
+            height=36,
+            corner_radius=theme.RADIUS_BUTTON,
             font=font(12, "bold"),
-            fg_color=C["deep"],
-            hover_color=C["deep_hover"],
+            fg_color=C["accent"],
+            hover_color=C["accent_hover"],
             command=self._start_tweak_apply,
         )
-        self.deep_run_btn.grid(row=0, column=3, padx=(0, 2))
+        self.deep_run_btn.grid(row=0, column=3, padx=(0, 14), pady=10)
         self._lockable += [self.tweak_analyze_btn, self.tweak_restore_btn, self.deep_run_btn]
 
         # ---- Панель 2: Классическое обслуживание (DISM, логи, кэш шейдеров, CompactOS, телеметрия) ----
-        self._maint_panel = tk.Frame(tab, bg=C["panel"])
+        self._maint_panel = ctk.CTkFrame(tab, fg_color="transparent")
         self._maint_panel.grid_columnconfigure(0, weight=1)
-        self._maint_panel.grid_rowconfigure(0, weight=1)
-
-        maint_frame = ctk.CTkFrame(
-            self._maint_panel, fg_color="transparent", border_color=C["deep"], border_width=1, corner_radius=8
-        )
-        maint_frame.grid(row=0, column=0, sticky="nsew")
-        maint_frame.grid_columnconfigure(0, weight=1)
-        maint_frame.grid_rowconfigure(1, weight=1)
+        self._maint_panel.grid_rowconfigure(1, weight=1)
 
         warn = ctk.CTkFrame(
-            maint_frame,
-            fg_color="#28163A",
+            self._maint_panel,
+            fg_color="#2B2214",
             border_width=1,
-            border_color=C["deep"],
-            corner_radius=6,
+            border_color=C["warn"],
+            corner_radius=theme.RADIUS_CARD,
         )
-        warn.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 4))
+        warn.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         ctk.CTkLabel(
             warn,
             font=font(12),
-            text_color=C["tech"],
+            text_color="#FDE68A",
             justify="left",
             anchor="w",
-            wraplength=640,
+            wraplength=840,
             text=(
                 "⚠ Глубокое обслуживание может занять от 5 до 60+ минут (DISM и CompactOS особенно долгие). "
                 "Не выключайте и не перезагружайте компьютер до завершения. "
                 "Точка восстановления создаётся обязательно."
             ),
-        ).grid(row=0, column=0, sticky="w", padx=12, pady=10)
+        ).grid(row=0, column=0, sticky="w", padx=16, pady=12)
 
-        self._module_list(maint_frame, "deep", C["deep"], C["deep_hover"], 1)
+        self._module_list(self._maint_panel, "deep", C["accent"], C["accent_hover"], 1)
 
-        bar = ctk.CTkFrame(self._maint_panel, fg_color="transparent")
-        bar.grid(row=1, column=0, sticky="ew", pady=(8, 2))
-        bar.grid_columnconfigure(1, weight=1)
+        bar = self._action_bar(self._maint_panel, 2)
         self.deep_total = ctk.CTkLabel(bar, text="Найдено: —", font=mono_font(12, "bold"), text_color=C["tech"])
-        self.deep_total.grid(row=0, column=0, sticky="w", padx=4)
+        self.deep_total.grid(row=0, column=0, sticky="w", padx=16, pady=12)
         b1 = ctk.CTkButton(
             bar,
             text="Анализ",
             width=130,
-            height=38,
+            height=36,
+            corner_radius=theme.RADIUS_BUTTON,
             font=font(13, "bold"),
-            fg_color=C["card"],
-            hover_color="#25203D",
+            fg_color=C["surface_alt"],
+            hover_color=C["card_hover"],
             border_width=1,
-            border_color=C["deep"],
-            text_color=C["tech"],
+            border_color=C["border"],
+            text_color=C["text"],
             command=lambda: self._start_analysis("deep"),
         )
-        b1.grid(row=0, column=2, padx=6)
+        b1.grid(row=0, column=2, padx=(6, 8), pady=10)
         self._maint_run_btn = ctk.CTkButton(
             bar,
             text="Запустить обслуживание",
             width=220,
-            height=38,
+            height=36,
+            corner_radius=theme.RADIUS_BUTTON,
             font=font(13, "bold"),
-            fg_color=C["deep"],
-            hover_color=C["deep_hover"],
+            fg_color=C["accent"],
+            hover_color=C["accent_hover"],
             command=lambda: self._start_execute("deep"),
         )
-        self._maint_run_btn.grid(row=0, column=3, padx=(0, 4))
+        self._maint_run_btn.grid(row=0, column=3, padx=(0, 14), pady=10)
         self._lockable += [b1, self._maint_run_btn]
 
         self._render_tweaks_tree()
         self._update_tweak_summary()
         self._update_tweak_detail(self._tweak_active_id)
 
+    # ================================================================ TAB 3: Диски
     def _build_disk_clean_tab(self, tab: Any) -> None:
         tab.grid_columnconfigure(0, weight=1)
         tab.grid_rowconfigure(0, weight=1)
@@ -955,21 +2524,25 @@ class App(ctk.CTk):
             tab,
             fg_color="transparent",
             corner_radius=0,
-            scrollbar_button_color=C["accent"],
-            scrollbar_button_hover_color=C["accent_hover"],
+            scrollbar_button_color="#3A3A48",
+            scrollbar_button_hover_color=C["accent"],
         )
         scroll.grid(row=0, column=0, sticky="nsew")
         scroll.grid_columnconfigure(0, weight=1)
         _debounce_scrollable(scroll)
 
         drives_frame = ctk.CTkFrame(
-            scroll, fg_color=C["card"], corner_radius=0, border_width=1, border_color=C["border"]
+            scroll,
+            fg_color=C["card"],
+            corner_radius=theme.RADIUS_CARD,
+            border_width=1,
+            border_color=C["border"],
         )
-        drives_frame.grid(row=0, column=0, sticky="ew", pady=(0, 10), padx=2)
+        drives_frame.grid(row=0, column=0, sticky="ew", pady=(0, 12), padx=2)
         drives_frame.grid_columnconfigure(0, weight=1)
 
-        ctk.CTkLabel(drives_frame, text="Выбор логических дисков:", font=font(13, "bold"), text_color=C["tech"]).grid(
-            row=0, column=0, sticky="w", padx=12, pady=(10, 6)
+        ctk.CTkLabel(drives_frame, text="Выбор логических дисков", font=font(13, "bold"), text_color=C["text"]).grid(
+            row=0, column=0, sticky="w", padx=16, pady=(14, 8)
         )
 
         self.drive_vars: dict[str, tk.BooleanVar] = {}
@@ -979,13 +2552,19 @@ class App(ctk.CTk):
             disks = []
 
         if not disks:
-            ctk.CTkLabel(drives_frame, text="Диски не найдены.", font=font(12), text_color=C["muted"]).grid(
-                row=1, column=0, sticky="w", padx=12, pady=6
+            ctk.CTkLabel(drives_frame, text="Диски не найдены.", font=font(12), text_color=C["secondary"]).grid(
+                row=1, column=0, sticky="w", padx=16, pady=(0, 12)
             )
         else:
             for idx, disk in enumerate(disks):
                 d_frame = ctk.CTkFrame(drives_frame, fg_color="transparent")
-                d_frame.grid(row=idx + 1, column=0, sticky="ew", padx=12, pady=4)
+                d_frame.grid(
+                    row=idx + 1,
+                    column=0,
+                    sticky="ew",
+                    padx=16,
+                    pady=(4, 12 if idx == len(disks) - 1 else 4),
+                )
                 d_frame.grid_columnconfigure(1, weight=1)
 
                 var = tk.BooleanVar(value=disk.letter.upper().startswith("C"))
@@ -998,7 +2577,8 @@ class App(ctk.CTk):
                     font=font(12, "bold"),
                     fg_color=C["accent"],
                     hover_color=C["accent_hover"],
-                    border_color=C["glow"],
+                    border_color=C["border"],
+                    corner_radius=6,
                     text_color=C["text"],
                 )
                 cb.grid(row=0, column=0, sticky="w")
@@ -1007,116 +2587,80 @@ class App(ctk.CTk):
                 used = disk.total - disk.free
                 pct = (used / disk.total) if disk.total > 0 else 0
                 space_text = f"Свободно: {format_size(disk.free)} из {format_size(disk.total)} ({pct * 100:.1f}%)"
-                ctk.CTkLabel(d_frame, text=space_text, font=mono_font(11), text_color=C["muted"]).grid(
-                    row=0, column=1, sticky="e", padx=10
+                ctk.CTkLabel(d_frame, text=space_text, font=mono_font(11), text_color=C["secondary"]).grid(
+                    row=0, column=1, sticky="e", padx=8
                 )
 
         cat_frame = ctk.CTkFrame(
-            scroll, fg_color=C["card"], corner_radius=0, border_width=1, border_color=C["border"]
+            scroll,
+            fg_color=C["card"],
+            corner_radius=theme.RADIUS_CARD,
+            border_width=1,
+            border_color=C["border"],
         )
-        cat_frame.grid(row=1, column=0, sticky="ew", pady=(0, 10), padx=2)
+        cat_frame.grid(row=1, column=0, sticky="ew", pady=(0, 12), padx=2)
         cat_frame.grid_columnconfigure(0, weight=1)
 
         ctk.CTkLabel(
-            cat_frame, text="Категории файлов для очистки:", font=font(13, "bold"), text_color=C["tech"]
-        ).grid(row=0, column=0, sticky="w", padx=12, pady=(10, 6))
+            cat_frame, text="Категории файлов для очистки", font=font(13, "bold"), text_color=C["text"]
+        ).grid(row=0, column=0, sticky="w", padx=16, pady=(14, 8))
 
         self.clean_temp_var = tk.BooleanVar(value=True)
-        cb_temp = ctk.CTkCheckBox(
-            cat_frame,
-            text="Временные файлы (.tmp, .temp, .bak, .old, папки Temp)",
-            variable=self.clean_temp_var,
-            font=font(12),
-            fg_color=C["accent"],
-            hover_color=C["accent_hover"],
-            border_color=C["glow"],
-            text_color=C["text"],
-        )
-        cb_temp.grid(row=1, column=0, sticky="w", padx=14, pady=2)
-        self._lockable.append(cb_temp)
-
         self.clean_cache_var = tk.BooleanVar(value=True)
-        cb_cache = ctk.CTkCheckBox(
-            cat_frame,
-            text="Кэш (папки Cache, Caches, GPUCache, ShaderCache)",
-            variable=self.clean_cache_var,
-            font=font(12),
-            fg_color=C["accent"],
-            hover_color=C["accent_hover"],
-            border_color=C["glow"],
-            text_color=C["text"],
-        )
-        cb_cache.grid(row=2, column=0, sticky="w", padx=14, pady=2)
-        self._lockable.append(cb_cache)
-
         self.clean_logs_var = tk.BooleanVar(value=True)
-        cb_logs = ctk.CTkCheckBox(
-            cat_frame,
-            text="Логи и дампы (.log, .etl, .dmp, папки Logs)",
-            variable=self.clean_logs_var,
-            font=font(12),
-            fg_color=C["accent"],
-            hover_color=C["accent_hover"],
-            border_color=C["glow"],
-            text_color=C["text"],
-        )
-        cb_logs.grid(row=3, column=0, sticky="w", padx=14, pady=2)
-        self._lockable.append(cb_logs)
-
         self.clean_empty_folders_var = tk.BooleanVar(value=True)
-        cb_empty = ctk.CTkCheckBox(
-            cat_frame,
-            text="Удалять пустые папки после очистки",
-            variable=self.clean_empty_folders_var,
-            font=font(12),
-            fg_color=C["accent"],
-            hover_color=C["accent_hover"],
-            border_color=C["glow"],
-            text_color=C["text"],
-        )
-        cb_empty.grid(row=4, column=0, sticky="w", padx=14, pady=2)
-        self._lockable.append(cb_empty)
-
         self.clean_large_files_var = tk.BooleanVar(value=False)
-        cb_large = ctk.CTkCheckBox(
-            cat_frame,
-            text="Крупные старые файлы",
-            variable=self.clean_large_files_var,
-            font=font(12),
-            fg_color=C["accent"],
-            hover_color=C["accent_hover"],
-            border_color=C["glow"],
-            text_color=C["text"],
-        )
-        cb_large.grid(row=5, column=0, sticky="w", padx=14, pady=2)
-        self._lockable.append(cb_large)
+
+        cat_items = [
+            (self.clean_temp_var, "Временные файлы (.tmp, .temp, .bak, .old, папки Temp)"),
+            (self.clean_cache_var, "Кэш (папки Cache, Caches, GPUCache, ShaderCache)"),
+            (self.clean_logs_var, "Логи и дампы (.log, .etl, .dmp, папки Logs)"),
+            (self.clean_empty_folders_var, "Удалять пустые папки после очистки"),
+            (self.clean_large_files_var, "Крупные старые файлы"),
+        ]
+        for row_idx, (var, title) in enumerate(cat_items, start=1):
+            cb = ctk.CTkCheckBox(
+                cat_frame,
+                text=title,
+                variable=var,
+                font=font(12),
+                fg_color=C["accent"],
+                hover_color=C["accent_hover"],
+                border_color=C["border"],
+                corner_radius=6,
+                text_color=C["text"],
+            )
+            cb.grid(row=row_idx, column=0, sticky="w", padx=16, pady=4)
+            self._lockable.append(cb)
 
         large_sub = ctk.CTkFrame(cat_frame, fg_color="transparent")
-        large_sub.grid(row=6, column=0, sticky="ew", padx=34, pady=(2, 10))
+        large_sub.grid(row=6, column=0, sticky="ew", padx=42, pady=(4, 14))
 
-        ctk.CTkLabel(large_sub, text="Мин. размер (МБ):", font=font(11), text_color=C["muted"]).grid(
-            row=0, column=0, sticky="w", padx=(0, 4)
+        ctk.CTkLabel(large_sub, text="Мин. размер (МБ):", font=font(11), text_color=C["secondary"]).grid(
+            row=0, column=0, sticky="w", padx=(0, 6)
         )
         self.large_size_entry = ctk.CTkEntry(
             large_sub,
-            width=80,
-            height=28,
+            width=84,
+            height=30,
+            corner_radius=8,
             font=mono_font(12),
             fg_color=C["term_bg"],
             border_color=C["border"],
             text_color=C["text"],
         )
         self.large_size_entry.insert(0, "100")
-        self.large_size_entry.grid(row=0, column=1, sticky="w", padx=(0, 16))
+        self.large_size_entry.grid(row=0, column=1, sticky="w", padx=(0, 18))
         self._lockable.append(self.large_size_entry)
 
-        ctk.CTkLabel(large_sub, text="Мин. возраст (дней):", font=font(11), text_color=C["muted"]).grid(
-            row=0, column=2, sticky="w", padx=(0, 4)
+        ctk.CTkLabel(large_sub, text="Мин. возраст (дней):", font=font(11), text_color=C["secondary"]).grid(
+            row=0, column=2, sticky="w", padx=(0, 6)
         )
         self.large_age_entry = ctk.CTkEntry(
             large_sub,
-            width=80,
-            height=28,
+            width=84,
+            height=30,
+            corner_radius=8,
             font=mono_font(12),
             fg_color=C["term_bg"],
             border_color=C["border"],
@@ -1127,127 +2671,154 @@ class App(ctk.CTk):
         self._lockable.append(self.large_age_entry)
 
         ex_frame = ctk.CTkFrame(
-            scroll, fg_color=C["card"], corner_radius=0, border_width=1, border_color=C["border"]
+            scroll,
+            fg_color=C["card"],
+            corner_radius=theme.RADIUS_CARD,
+            border_width=1,
+            border_color=C["border"],
         )
-        ex_frame.grid(row=2, column=0, sticky="ew", pady=(0, 10), padx=2)
+        ex_frame.grid(row=2, column=0, sticky="ew", pady=(0, 6), padx=2)
         ex_frame.grid_columnconfigure(0, weight=1)
 
         ctk.CTkLabel(
             ex_frame,
-            text="Пользовательские исключения (по путям или маскам, по одной на строку):",
+            text="Пользовательские исключения (по путям или маскам, по одной на строку)",
             font=font(12, "bold"),
-            text_color=C["tech"],
-        ).grid(row=0, column=0, sticky="w", padx=12, pady=(10, 4))
+            text_color=C["text"],
+        ).grid(row=0, column=0, sticky="w", padx=16, pady=(14, 6))
         self.excludes_textbox = ctk.CTkTextbox(
             ex_frame,
-            height=70,
+            height=74,
             font=mono_font(11),
             fg_color=C["term_bg"],
             text_color=C["text"],
-            corner_radius=6,
+            corner_radius=theme.RADIUS_BUTTON,
             border_width=1,
             border_color=C["border"],
         )
-        self.excludes_textbox.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 12))
+        self.excludes_textbox.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 14))
         self._lockable.append(self.excludes_textbox)
 
         bar = self._action_bar(tab, 1)
         self.disk_clean_total = ctk.CTkLabel(bar, text="Найдено: —", font=mono_font(12, "bold"), text_color=C["tech"])
-        self.disk_clean_total.grid(row=0, column=0, sticky="w", padx=4)
+        self.disk_clean_total.grid(row=0, column=0, sticky="w", padx=16, pady=12)
 
         b1 = ctk.CTkButton(
             bar,
             text="Анализ",
             width=130,
-            height=38,
+            height=36,
+            corner_radius=theme.RADIUS_BUTTON,
             font=font(13, "bold"),
-            fg_color=C["card"],
-            hover_color="#25203D",
+            fg_color=C["surface_alt"],
+            hover_color=C["card_hover"],
             border_width=1,
-            border_color=C["glow"],
-            text_color=C["tech"],
+            border_color=C["border"],
+            text_color=C["text"],
             command=self._start_disk_clean_analysis,
         )
-        b1.grid(row=0, column=2, padx=6)
+        b1.grid(row=0, column=2, padx=(6, 8), pady=10)
         self.disk_clean_run_btn = ctk.CTkButton(
             bar,
             text="Очистить",
-            width=170,
-            height=38,
+            width=180,
+            height=36,
+            corner_radius=theme.RADIUS_BUTTON,
             font=font(13, "bold"),
             fg_color=C["accent"],
             hover_color=C["accent_hover"],
             command=self._start_disk_clean_execute,
         )
-        self.disk_clean_run_btn.grid(row=0, column=3, padx=(0, 4))
+        self.disk_clean_run_btn.grid(row=0, column=3, padx=(0, 14), pady=10)
         self._lockable += [b1, self.disk_clean_run_btn]
 
+    # ================================================================ TAB 4: Файлы
     def _build_custom_remove_tab(self, tab: Any) -> None:
         tab.grid_columnconfigure(0, weight=1)
         tab.grid_rowconfigure(1, weight=1)
 
-        top = ctk.CTkFrame(tab, fg_color="transparent")
-        top.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        top = ctk.CTkFrame(
+            tab,
+            fg_color=C["card"],
+            corner_radius=theme.RADIUS_CARD,
+            border_width=1,
+            border_color=C["border"],
+        )
+        top.grid(row=0, column=0, sticky="ew", pady=(0, 10))
         top.grid_columnconfigure(4, weight=1)
 
         btn_files = ctk.CTkButton(
             top,
-            text="Добавить файлы...",
-            width=140,
+            text="Добавить файлы…",
+            width=142,
             height=34,
+            corner_radius=theme.RADIUS_BUTTON,
             font=font(12, "bold"),
-            fg_color=C["card"],
-            hover_color="#25203D",
-            border_width=1,
-            border_color=C["glow"],
-            text_color=C["tech"],
+            fg_color=C["accent"],
+            hover_color=C["accent_hover"],
             command=self._custom_add_files,
         )
-        btn_files.grid(row=0, column=0, padx=(0, 6))
+        btn_files.grid(row=0, column=0, padx=(14, 8), pady=10)
         btn_dir = ctk.CTkButton(
             top,
-            text="Добавить папку...",
-            width=140,
+            text="Добавить папку…",
+            width=142,
             height=34,
+            corner_radius=theme.RADIUS_BUTTON,
             font=font(12, "bold"),
-            fg_color=C["card"],
-            hover_color="#25203D",
+            fg_color=C["surface_alt"],
+            hover_color=C["card_hover"],
             border_width=1,
-            border_color=C["glow"],
-            text_color=C["tech"],
+            border_color=C["border"],
+            text_color=C["text"],
             command=self._custom_add_dir,
         )
-        btn_dir.grid(row=0, column=1, padx=(0, 6))
+        btn_dir.grid(row=0, column=1, padx=(0, 8), pady=10)
         btn_rm = ctk.CTkButton(
             top,
             text="Убрать из списка",
-            width=135,
+            width=136,
             height=34,
+            corner_radius=theme.RADIUS_BUTTON,
             font=font(12),
-            fg_color=C["card"],
-            hover_color="#25203D",
+            fg_color=C["surface_alt"],
+            hover_color=C["card_hover"],
             border_width=1,
             border_color=C["border"],
+            text_color=C["secondary"],
             command=self._custom_remove_selected,
         )
-        btn_rm.grid(row=0, column=2, padx=(0, 6))
+        btn_rm.grid(row=0, column=2, padx=(0, 8), pady=10)
         btn_clr = ctk.CTkButton(
             top,
             text="Очистить список",
-            width=130,
+            width=132,
             height=34,
+            corner_radius=theme.RADIUS_BUTTON,
             font=font(12),
-            fg_color=C["card"],
-            hover_color="#25203D",
+            fg_color=C["surface_alt"],
+            hover_color=C["card_hover"],
             border_width=1,
             border_color=C["border"],
+            text_color=C["secondary"],
             command=self._custom_clear_list,
         )
-        btn_clr.grid(row=0, column=3)
+        btn_clr.grid(row=0, column=3, pady=10)
         self._lockable += [btn_files, btn_dir, btn_rm, btn_clr]
 
-        tree_wrap = tk.Frame(tab, bg=C["bg"], highlightthickness=1, highlightbackground=C["border"])
-        tree_wrap.grid(row=1, column=0, sticky="nsew")
+        tree_card = ctk.CTkFrame(
+            tab,
+            fg_color=C["card"],
+            corner_radius=theme.RADIUS_CARD,
+            border_width=1,
+            border_color=C["border"],
+        )
+        tree_card.grid(row=1, column=0, sticky="nsew")
+        tree_card.grid_columnconfigure(0, weight=1)
+        tree_card.grid_rowconfigure(0, weight=1)
+
+        tree_wrap = tk.Frame(tree_card, bg=C["card"], highlightthickness=0, bd=0)
+        tree_wrap.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
         tree_wrap.grid_columnconfigure(0, weight=1)
         tree_wrap.grid_rowconfigure(0, weight=1)
 
@@ -1261,9 +2832,9 @@ class App(ctk.CTk):
         self.custom_tree.heading("path", text="Путь", anchor="w")
         self.custom_tree.heading("kind", text="Тип / статус", anchor="w")
         self.custom_tree.heading("size", text="Размер", anchor="e")
-        self.custom_tree.column("path", width=360, minwidth=180, anchor="w", stretch=True)
-        self.custom_tree.column("kind", width=150, minwidth=90, anchor="w", stretch=False)
-        self.custom_tree.column("size", width=110, minwidth=80, anchor="e", stretch=False)
+        self.custom_tree.column("path", width=460, minwidth=200, anchor="w", stretch=True)
+        self.custom_tree.column("kind", width=160, minwidth=100, anchor="w", stretch=False)
+        self.custom_tree.column("size", width=116, minwidth=85, anchor="e", stretch=False)
         self.custom_tree.tag_configure("blocked", foreground=C["err"])
         self.custom_tree.tag_configure("missing", foreground=C["warn"])
         self.custom_tree.tag_configure("normal", foreground=C["text"])
@@ -1276,10 +2847,16 @@ class App(ctk.CTk):
         self.custom_tree.grid(row=0, column=0, sticky="nsew")
         custom_vsb.grid(row=0, column=1, sticky="ns")
 
-        mode_row = ctk.CTkFrame(tab, fg_color="transparent")
-        mode_row.grid(row=2, column=0, sticky="ew", pady=(8, 0))
-        ctk.CTkLabel(mode_row, text="Способ удаления:", font=font(12), text_color=C["muted"]).grid(
-            row=0, column=0, sticky="w", padx=(4, 10)
+        mode_row = ctk.CTkFrame(
+            tab,
+            fg_color=C["card"],
+            corner_radius=theme.RADIUS_CARD,
+            border_width=1,
+            border_color=C["border"],
+        )
+        mode_row.grid(row=2, column=0, sticky="ew", pady=(10, 0))
+        ctk.CTkLabel(mode_row, text="Способ удаления:", font=font(12, "bold"), text_color=C["secondary"]).grid(
+            row=0, column=0, sticky="w", padx=(16, 12), pady=10
         )
         self.custom_mode_var = tk.StringVar(value="В корзину")
         self.custom_mode_seg = ctk.CTkSegmentedButton(
@@ -1287,38 +2864,47 @@ class App(ctk.CTk):
             values=["В корзину", "Безвозвратно"],
             variable=self.custom_mode_var,
             font=font(12, "bold"),
-            fg_color=C["term_bg"],
-            unselected_color=C["card"],
-            unselected_hover_color="#25203D",
+            corner_radius=theme.RADIUS_BUTTON,
+            fg_color=C["surface_alt"],
+            unselected_color=C["surface_alt"],
+            unselected_hover_color=C["card_hover"],
             selected_color=C["accent"],
             selected_hover_color=C["accent_hover"],
         )
-        self.custom_mode_seg.grid(row=0, column=1, sticky="w")
+        self.custom_mode_seg.grid(row=0, column=1, sticky="w", pady=8)
         self._lockable.append(self.custom_mode_seg)
 
         bar = self._action_bar(tab, 3)
         self.custom_total = ctk.CTkLabel(bar, text="Выбрано: 0 (0 Б)", font=mono_font(12, "bold"), text_color=C["tech"])
-        self.custom_total.grid(row=0, column=0, sticky="w", padx=4)
+        self.custom_total.grid(row=0, column=0, sticky="w", padx=16, pady=12)
         self.custom_run_btn = ctk.CTkButton(
             bar,
             text="Удалить выбранное",
             width=200,
-            height=38,
+            height=36,
+            corner_radius=theme.RADIUS_BUTTON,
             font=font(13, "bold"),
             fg_color=C["err"],
             hover_color=C["err_hover"],
             command=self._start_custom_remove,
         )
-        self.custom_run_btn.grid(row=0, column=3, padx=(0, 4))
+        self.custom_run_btn.grid(row=0, column=3, padx=(0, 14), pady=10)
         self._lockable.append(self.custom_run_btn)
         self._render_custom_list()
 
+    # ================================================================ TAB 5: Программы
     def _build_uninstaller_tab(self, tab: Any) -> None:
         tab.grid_columnconfigure(0, weight=1)
         tab.grid_rowconfigure(1, weight=1)
 
-        top = ctk.CTkFrame(tab, fg_color="transparent")
-        top.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        top = ctk.CTkFrame(
+            tab,
+            fg_color=C["card"],
+            corner_radius=theme.RADIUS_CARD,
+            border_width=1,
+            border_color=C["border"],
+        )
+        top.grid(row=0, column=0, sticky="ew", pady=(0, 10))
         top.grid_columnconfigure(0, weight=1)
 
         self.uninst_search_var = tk.StringVar(value="")
@@ -1326,33 +2912,46 @@ class App(ctk.CTk):
         search_entry = ctk.CTkEntry(
             top,
             textvariable=self.uninst_search_var,
-            height=34,
+            height=36,
+            corner_radius=theme.RADIUS_BUTTON,
             font=font(12),
             fg_color=C["term_bg"],
             border_color=C["border"],
             text_color=C["text"],
-            placeholder_text="Поиск по названию или издателю...",
-            placeholder_text_color=C["muted"],
+            placeholder_text="Поиск по названию или издателю…",
+            placeholder_text_color=C["dim"],
         )
-        search_entry.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+        search_entry.grid(row=0, column=0, sticky="ew", padx=(14, 10), pady=10)
         btn_refresh = ctk.CTkButton(
             top,
             text="Обновить список",
             width=150,
-            height=34,
+            height=36,
+            corner_radius=theme.RADIUS_BUTTON,
             font=font(12, "bold"),
-            fg_color=C["card"],
-            hover_color="#25203D",
+            fg_color=C["surface_alt"],
+            hover_color=C["card_hover"],
             border_width=1,
-            border_color=C["glow"],
-            text_color=C["tech"],
+            border_color=C["border"],
+            text_color=C["text"],
             command=self._reload_uninstaller,
         )
-        btn_refresh.grid(row=0, column=1)
+        btn_refresh.grid(row=0, column=1, padx=(0, 14), pady=10)
         self._lockable += [search_entry, btn_refresh]
 
-        list_wrap = tk.Frame(tab, bg=C["bg"], highlightthickness=1, highlightbackground=C["border"])
-        list_wrap.grid(row=1, column=0, sticky="nsew")
+        list_card = ctk.CTkFrame(
+            tab,
+            fg_color=C["card"],
+            corner_radius=theme.RADIUS_CARD,
+            border_width=1,
+            border_color=C["border"],
+        )
+        list_card.grid(row=1, column=0, sticky="nsew")
+        list_card.grid_columnconfigure(0, weight=1)
+        list_card.grid_rowconfigure(0, weight=1)
+
+        list_wrap = tk.Frame(list_card, bg=C["card"], highlightthickness=0, bd=0)
+        list_wrap.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
         list_wrap.grid_columnconfigure(0, weight=1)
         list_wrap.grid_rowconfigure(0, weight=1)
 
@@ -1367,10 +2966,10 @@ class App(ctk.CTk):
         self.uninst_tree.heading("publisher", text="Издатель", anchor="w")
         self.uninst_tree.heading("version", text="Версия", anchor="w")
         self.uninst_tree.heading("size", text="Размер", anchor="e")
-        self.uninst_tree.column("name", width=260, minwidth=140, anchor="w", stretch=True)
-        self.uninst_tree.column("publisher", width=170, minwidth=100, anchor="w", stretch=True)
-        self.uninst_tree.column("version", width=95, minwidth=65, anchor="w", stretch=False)
-        self.uninst_tree.column("size", width=90, minwidth=70, anchor="e", stretch=False)
+        self.uninst_tree.column("name", width=320, minwidth=150, anchor="w", stretch=True)
+        self.uninst_tree.column("publisher", width=210, minwidth=110, anchor="w", stretch=True)
+        self.uninst_tree.column("version", width=110, minwidth=70, anchor="w", stretch=False)
+        self.uninst_tree.column("size", width=100, minwidth=75, anchor="e", stretch=False)
         self.uninst_tree.bind("<<TreeviewSelect>>", self._on_uninst_tree_select)
 
         uninst_vsb = ttk.Scrollbar(
@@ -1380,54 +2979,86 @@ class App(ctk.CTk):
         self.uninst_tree.grid(row=0, column=0, sticky="nsew")
         uninst_vsb.grid(row=0, column=1, sticky="ns")
 
+        opt_card = ctk.CTkFrame(
+            tab,
+            fg_color=C["card"],
+            corner_radius=theme.RADIUS_CARD,
+            border_width=1,
+            border_color=C["border"],
+        )
+        opt_card.grid(row=2, column=0, sticky="ew", pady=(10, 0))
         self.uninst_quiet_var = tk.BooleanVar(value=False)
         quiet_cb = ctk.CTkCheckBox(
-            tab,
+            opt_card,
             text="Тихое удаление (если поддерживается)",
             variable=self.uninst_quiet_var,
             font=font(12),
             fg_color=C["accent"],
             hover_color=C["accent_hover"],
             border_color=C["border"],
-            text_color=C["muted"],
+            corner_radius=6,
+            text_color=C["secondary"],
         )
-        quiet_cb.grid(row=2, column=0, sticky="w", padx=4, pady=(6, 0))
+        quiet_cb.grid(row=0, column=0, sticky="w", padx=16, pady=10)
         self._lockable.append(quiet_cb)
 
         bar = self._action_bar(tab, 3)
         self.uninst_info = ctk.CTkLabel(bar, text="Загрузка…", font=mono_font(12, "bold"), text_color=C["tech"])
-        self.uninst_info.grid(row=0, column=0, sticky="w", padx=4)
+        self.uninst_info.grid(row=0, column=0, sticky="w", padx=16, pady=12)
         self.uninst_run_btn = ctk.CTkButton(
             bar,
             text="Удалить программу",
             width=200,
-            height=38,
+            height=36,
+            corner_radius=theme.RADIUS_BUTTON,
             font=font(13, "bold"),
             fg_color=C["err"],
             hover_color=C["err_hover"],
             command=self._start_uninstall,
         )
-        self.uninst_run_btn.grid(row=0, column=3, padx=(0, 4))
+        self.uninst_run_btn.grid(row=0, column=3, padx=(0, 14), pady=10)
         self._lockable.append(self.uninst_run_btn)
 
+    # ================================================================ TAB 6: Автозагрузка
     def _build_startup_tab(self, tab: Any) -> None:
         tab.grid_columnconfigure(0, weight=1)
         tab.grid_rowconfigure(1, weight=1)
-        ctk.CTkLabel(
+
+        info_card = ctk.CTkFrame(
             tab,
+            fg_color=C["card"],
+            corner_radius=theme.RADIUS_CARD,
+            border_width=1,
+            border_color=C["border"],
+        )
+        info_card.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        ctk.CTkLabel(
+            info_card,
             font=font(11),
-            text_color=C["muted"],
+            text_color=C["secondary"],
             justify="left",
             anchor="w",
-            wraplength=640,
+            wraplength=840,
             text=(
                 "Элементы автозагрузки из реестра (HKCU/HKLM ...\\Run). Отключение выполняется так же, как в "
                 "Диспетчере задач (StartupApproved) — записи не удаляются и могут быть включены обратно. "
                 "«Влияние» — оценка по размеру исполняемого файла."
             ),
-        ).grid(row=0, column=0, sticky="w", padx=4, pady=(0, 6))
-        startup_wrap = tk.Frame(tab, bg=C["bg"], highlightthickness=1, highlightbackground=C["border"])
-        startup_wrap.grid(row=1, column=0, sticky="nsew")
+        ).grid(row=0, column=0, sticky="w", padx=16, pady=12)
+
+        startup_card = ctk.CTkFrame(
+            tab,
+            fg_color=C["card"],
+            corner_radius=theme.RADIUS_CARD,
+            border_width=1,
+            border_color=C["border"],
+        )
+        startup_card.grid(row=1, column=0, sticky="nsew")
+        startup_card.grid_columnconfigure(0, weight=1)
+        startup_card.grid_rowconfigure(0, weight=1)
+
+        startup_wrap = tk.Frame(startup_card, bg=C["card"], highlightthickness=0, bd=0)
+        startup_wrap.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
         startup_wrap.grid_columnconfigure(0, weight=1)
         startup_wrap.grid_rowconfigure(0, weight=1)
 
@@ -1443,11 +3074,11 @@ class App(ctk.CTk):
         self.startup_tree.heading("impact", text="Влияние", anchor="w")
         self.startup_tree.heading("size", text="Размер", anchor="e")
         self.startup_tree.heading("location", text="Расположение / команда", anchor="w")
-        self.startup_tree.column("enabled", width=46, minwidth=46, anchor="center", stretch=False)
-        self.startup_tree.column("name", width=165, minwidth=110, anchor="w", stretch=False)
-        self.startup_tree.column("impact", width=105, minwidth=80, anchor="w", stretch=False)
-        self.startup_tree.column("size", width=85, minwidth=65, anchor="e", stretch=False)
-        self.startup_tree.column("location", width=240, minwidth=120, anchor="w", stretch=True)
+        self.startup_tree.column("enabled", width=50, minwidth=46, anchor="center", stretch=False)
+        self.startup_tree.column("name", width=190, minwidth=120, anchor="w", stretch=False)
+        self.startup_tree.column("impact", width=116, minwidth=85, anchor="w", stretch=False)
+        self.startup_tree.column("size", width=92, minwidth=70, anchor="e", stretch=False)
+        self.startup_tree.column("location", width=310, minwidth=140, anchor="w", stretch=True)
         self.startup_tree.tag_configure("Высокое", foreground=C["err"])
         self.startup_tree.tag_configure("Среднее", foreground=C["warn"])
         self.startup_tree.tag_configure("Низкое", foreground=C["ok"])
@@ -1464,175 +3095,40 @@ class App(ctk.CTk):
 
         bar = self._action_bar(tab, 2)
         self.startup_info = ctk.CTkLabel(bar, text="", font=mono_font(12, "bold"), text_color=C["tech"])
-        self.startup_info.grid(row=0, column=0, sticky="w", padx=4)
+        self.startup_info.grid(row=0, column=0, sticky="w", padx=16, pady=12)
         b1 = ctk.CTkButton(
             bar,
             text="Обновить",
             width=130,
-            height=38,
+            height=36,
+            corner_radius=theme.RADIUS_BUTTON,
             font=font(13, "bold"),
-            fg_color=C["card"],
-            hover_color="#25203D",
+            fg_color=C["surface_alt"],
+            hover_color=C["card_hover"],
             border_width=1,
-            border_color=C["glow"],
-            text_color=C["tech"],
+            border_color=C["border"],
+            text_color=C["text"],
             command=self._reload_startup,
         )
-        b1.grid(row=0, column=2, padx=6)
+        b1.grid(row=0, column=2, padx=(6, 8), pady=10)
         self.startup_apply_btn = ctk.CTkButton(
             bar,
             text="Применить изменения",
             width=200,
-            height=38,
+            height=36,
+            corner_radius=theme.RADIUS_BUTTON,
             font=font(13, "bold"),
             fg_color=C["accent"],
             hover_color=C["accent_hover"],
             command=self._apply_startup,
         )
-        self.startup_apply_btn.grid(row=0, column=3, padx=(0, 4))
+        self.startup_apply_btn.grid(row=0, column=3, padx=(0, 14), pady=10)
         self._lockable += [b1, self.startup_apply_btn]
-
-    def _build_right(self) -> None:
-        right = ctk.CTkFrame(
-            self,
-            fg_color=C["panel"],
-            border_width=1,
-            border_color=C["border"],
-            corner_radius=10,
-        )
-        right.grid(row=2, column=1, sticky="nsew", padx=(8, 16), pady=12)
-        right.grid_columnconfigure(0, weight=1)
-        right.grid_rowconfigure(2, weight=1)
-
-        status_bar = ctk.CTkFrame(right, fg_color="transparent")
-        status_bar.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 4))
-        status_bar.grid_columnconfigure(0, weight=1)
-        self.status_label = ctk.CTkLabel(
-            status_bar,
-            text="▸ Готово к работе",
-            font=mono_font(12, "bold"),
-            text_color=C["tech"],
-            anchor="w",
-        )
-        self.status_label.grid(row=0, column=0, sticky="ew")
-        self.stop_btn = ctk.CTkButton(
-            status_bar,
-            text="Стоп",
-            width=90,
-            height=30,
-            font=font(12, "bold"),
-            fg_color=C["card"],
-            hover_color=C["err_hover"],
-            border_width=1,
-            border_color=C["border"],
-            state="disabled",
-            command=self._stop,
-        )
-        self.stop_btn.grid(row=0, column=1, padx=(8, 0))
-        self.progress = ctk.CTkProgressBar(
-            right,
-            height=10,
-            fg_color="#1F1B33",
-            progress_color=C["accent_hover"],
-            mode="determinate",
-        )
-        self.progress.grid(row=1, column=0, sticky="new", padx=14, pady=(0, 8))
-        self.progress.set(0)
-        self._indeterminate = False
-
-        self.log_box = ctk.CTkTextbox(
-            right,
-            font=mono_font(12),
-            fg_color=C["term_bg"],
-            text_color=C["text"],
-            wrap="word",
-            corner_radius=8,
-            border_width=1,
-            border_color=C["border"],
-            scrollbar_button_color=C["accent"],
-            scrollbar_button_hover_color=C["accent_hover"],
-        )
-        self.log_box.grid(row=2, column=0, sticky="nsew", padx=14)
-        for level, color in LOG_COLORS.items():
-            self.log_box.tag_config(level, foreground=color)
-        self.log_box.tag_config("time", foreground="#5A527A")
-        self.log_box.configure(state="disabled")
-
-        tools = ctk.CTkFrame(right, fg_color="transparent")
-        tools.grid(row=3, column=0, sticky="ew", padx=14, pady=6)
-        tools.grid_columnconfigure(1, weight=1)
-        self.show_skips_var = tk.BooleanVar(value=False)
-        ctk.CTkCheckBox(
-            tools,
-            text="Показывать пропущенные файлы",
-            variable=self.show_skips_var,
-            font=font(11),
-            fg_color=C["accent"],
-            hover_color=C["accent_hover"],
-            border_color=C["border"],
-            text_color=C["muted"],
-            checkbox_width=18,
-            checkbox_height=18,
-        ).grid(row=0, column=0, sticky="w")
-        ctk.CTkButton(
-            tools,
-            text="Очистить лог",
-            width=110,
-            height=28,
-            font=font(11),
-            fg_color=C["card"],
-            hover_color="#25203D",
-            border_width=1,
-            border_color=C["border"],
-            command=self._clear_log,
-        ).grid(row=0, column=2, padx=4)
-        ctk.CTkButton(
-            tools,
-            text="Файл лога",
-            width=110,
-            height=28,
-            font=font(11),
-            fg_color=C["card"],
-            hover_color="#25203D",
-            border_width=1,
-            border_color=C["border"],
-            command=self._open_log_file,
-        ).grid(row=0, column=3)
-
-        summary = ctk.CTkFrame(
-            right,
-            fg_color=C["card"],
-            border_width=1,
-            border_color=C["glow"],
-            corner_radius=8,
-        )
-        summary.grid(row=4, column=0, sticky="ew", padx=14, pady=(4, 14))
-        summary.grid_columnconfigure(0, weight=1)
-        self.summary_label = ctk.CTkLabel(
-            summary,
-            text="Освобождено места: 0 Б  |  Оптимизировано модулей: 0",
-            font=mono_font(14, "bold"),
-            text_color=C["ok"],
-            anchor="w",
-            justify="left",
-            wraplength=500,
-        )
-        self.summary_label.grid(row=0, column=0, sticky="w", padx=14, pady=(10, 2))
-        self.summary_sub = ctk.CTkLabel(
-            summary,
-            text="Совет: начните с «Анализ» или включите симуляцию.",
-            font=font(11),
-            text_color=C["muted"],
-            anchor="w",
-            justify="left",
-            wraplength=500,
-        )
-        self.summary_sub.grid(row=1, column=0, sticky="w", padx=14, pady=(0, 10))
 
     # ================================================================ state
     def _intro(self) -> None:
         self.bus.log(
-            f"{__app_name__} {__version__} [CYBER-VIOLET CORE]. Права администратора: {'да' if self.admin else 'нет'}.",
+            f"{__app_name__} {__version__} [macOS Pro Utility UI]. Права администратора: {'да' if self.admin else 'нет'}.",
             Level.HEAD,
         )
         if not IS_WINDOWS:
@@ -1642,9 +3138,14 @@ class App(ctk.CTk):
 
     def _on_dry_toggle(self) -> None:
         dry = self.dry_var.get()
-        self.dry_badge.configure(text="[DRY-RUN ACTIVE]" if dry else "")
+        self.dry_badge.configure(text="● DRY-RUN" if dry else "")
         self.std_run_btn.configure(text="Симулировать очистку" if dry else "Очистить")
+        if hasattr(self, "dash_clean_btn") and self._last_junk_bytes:
+            self._update_dashboard_cards()
         self.deep_run_btn.configure(text="Симулировать оптимизацию" if dry else "Применить оптимизацию")
+        self.dash_optimize_btn.configure(text="⚡ Симулировать оптимизацию" if dry else "⚡ Оптимизировать")
+        if hasattr(self, "dash_opt_run_btn"):
+            self.dash_opt_run_btn.configure(text="Симулировать" if dry else "Оптимизировать")
         if hasattr(self, "_maint_run_btn"):
             self._maint_run_btn.configure(text="Симулировать обслуживание" if dry else "Запустить обслуживание")
         self.disk_clean_run_btn.configure(text="Симулировать очистку" if dry else "Очистить")
@@ -1654,7 +3155,7 @@ class App(ctk.CTk):
 
     def _on_tab_change(self) -> None:
         """На вкладках, изменяющих систему, точка восстановления обязательна."""
-        locked = self.tabs.get() in (TAB_DEEP, TAB_STARTUP, TAB_DISK_CLEAN, TAB_UNINSTALLER)
+        locked = self._current_tab in (TAB_DEEP, TAB_STARTUP, TAB_DISK_CLEAN, TAB_UNINSTALLER)
         if locked and not self._restore_locked:
             self._restore_user_choice = bool(self.restore_var.get())
             self.restore_var.set(True)
@@ -1685,6 +3186,7 @@ class App(ctk.CTk):
         self.stop_btn.configure(
             state="normal" if busy else "disabled",
             fg_color=C["err"] if busy else C["card"],
+            text_color="#FFFFFF" if busy else C["secondary"],
         )
         self._apply_restore_state()
         if status:
@@ -1727,7 +3229,7 @@ class App(ctk.CTk):
             bypass_restore_limit=bool(self.bypass_var.get()),
             mandatory_restore=mandatory,
             temp_min_age_hours=24.0 if self.temp_age_var.get() else 0.0,
-            disk_clean_config=self._get_disk_clean_config() if self.tabs.get() == TAB_DISK_CLEAN else None,
+            disk_clean_config=self._get_disk_clean_config() if self._current_tab == TAB_DISK_CLEAN else None,
         )
 
     def _selected(self, group: str) -> list[str]:
@@ -1740,7 +3242,9 @@ class App(ctk.CTk):
             messagebox.showinfo(__app_name__, "Отметьте хотя бы один модуль, поддерживающий анализ.")
             return
         for key in keys:
-            self.rows[key].set_size("…", C["muted"])
+            self.rows[key].set_size("…", C["secondary"])
+        if group == "standard":
+            self.dash_junk_val.configure(text="Сканирование…", text_color=C["secondary"])
         self._hidden_skips = 0
         self._analysis_group = group
         self._set_busy(True, "Анализ…")
@@ -1748,7 +3252,7 @@ class App(ctk.CTk):
 
     def _start_disk_clean_analysis(self) -> None:
         keys = ["disk_cleaner"]
-        self.disk_clean_total.configure(text="Найдено: …", text_color=C["muted"])
+        self.disk_clean_total.configure(text="Найдено: …", text_color=C["secondary"])
         self._hidden_skips = 0
         self._analysis_group = "disk_clean"
         self._set_busy(True, "Анализ дисков…")
@@ -1784,7 +3288,7 @@ class App(ctk.CTk):
                 return
         for key in keys:
             if not self.engine.modules[key].analyzable:
-                self.rows[key].set_size("ожидание…", C["muted"])
+                self.rows[key].set_size("ожидание…", C["secondary"])
         self._hidden_skips = 0
         self._set_busy(True, "Симуляция…" if dry else "Выполнение…")
         self.engine.start_execution(keys, self._run_options(mandatory=deep))
@@ -1881,7 +3385,7 @@ class App(ctk.CTk):
                 "",
                 "end",
                 iid=f"cat_{cat_key}",
-                values=("", f"▸ {cat_title}  ({cat_selected}/{len(cat_tweaks)})", "", ""),
+                values=("", f"▸ {cat_title}  ({cat_selected}/{len(cat_tweaks)})", "", "", ""),
                 tags=("category",),
             )
             for tweak in cat_tweaks:
@@ -1900,7 +3404,7 @@ class App(ctk.CTk):
                     "",
                     "end",
                     iid=iid,
-                    values=(mark, f"  {tweak.title}", f"● {lvl_meta['label']}", st_txt),
+                    values=(mark, f"  {tweak.title}", "ⓘ", f"● {lvl_meta['label']}", st_txt),
                     tags=(tweak.level,),
                 )
                 if tweak.id == prev_id:
@@ -1921,12 +3425,14 @@ class App(ctk.CTk):
         self.tweak_summary_label.configure(
             text=f"Выбрано: {selected}/{total} (безоп.: {safe_n}, умерен.: {mod_n}, агрес.: {agg_n}, экстр.: {ext_n}) • {desc}"
         )
+        if hasattr(self, "dash_opt_profile_menu"):
+            self._update_dashboard_cards()
 
     def _update_tweak_detail(self, tweak_id: Optional[str]) -> None:
         tweak = PERF_TWEAKS_BY_ID.get(tweak_id or "")
         if tweak is None:
             self.tweak_detail_title.configure(text="Выберите твик в списке")
-            self.tweak_detail_meta.configure(text="", fg=C["muted"])
+            self.tweak_detail_meta.configure(text="", text_color=C["secondary"])
             self.tweak_detail_desc.configure(
                 text="Нажмите на любой пункт выше, чтобы увидеть описание эффекта и уровень риска."
             )
@@ -1935,8 +3441,17 @@ class App(ctk.CTk):
         st_key = self._tweak_statuses.get(tweak.id, "unknown")
         st_label = TWEAK_STATUS_LABELS.get(st_key, st_key)
         reboot = "  •  ⟳ Перезагрузка" if tweak.requires_reboot else ""
+        lvl_colors = {
+            "safe": theme.SUCCESS,
+            "moderate": theme.WARNING,
+            "aggressive": theme.DANGER,
+            "extreme": theme.EXTREME,
+        }
         self.tweak_detail_title.configure(text=tweak.title)
-        self.tweak_detail_meta.configure(text=f"● {lvl['label']}  |  {st_label}{reboot}", fg=lvl["color"])
+        self.tweak_detail_meta.configure(
+            text=f"● {lvl['label']}  |  {st_label}{reboot}",
+            text_color=lvl_colors.get(tweak.level, lvl["color"]),
+        )
         self.tweak_detail_desc.configure(text=tweak.description)
 
     def _on_tweak_preset_change(self, value: str) -> None:
@@ -1996,8 +3511,38 @@ class App(ctk.CTk):
             if tweak_id:
                 self._toggle_tweak_id(tweak_id)
 
+    def _on_tweak_motion(self, event: Any) -> None:
+        region = self.tweaks_tree.identify_region(event.x, event.y)
+        col = self.tweaks_tree.identify_column(event.x)
+        # Показываем тултип строго при наведении на колонку значка ⓘ (#3)
+        if region != "cell" or col != "#3":
+            self._on_tweak_leave()
+            return
+        iid = self.tweaks_tree.identify_row(event.y)
+        tweak_id = self._tweak_by_iid.get(iid or "")
+        if not tweak_id:
+            self._on_tweak_leave()
+            return
+        tweak = PERF_TWEAKS_BY_ID.get(tweak_id)
+        if tweak is None:
+            self._on_tweak_leave()
+            return
+        self._tweak_hover_iid = iid
+        footer = "⟳ Требуется перезагрузка Windows" if tweak.requires_reboot else ""
+        self._tweak_tooltip.show(
+            title=tweak.title,
+            body=tweak.description,
+            x=event.x_root,
+            y=event.y_root,
+            footer=footer,
+        )
+
+    def _on_tweak_leave(self, _event: Any = None) -> None:
+        self._tweak_hover_iid = None
+        self._tweak_tooltip.hide()
+
     def _create_restore_point_for_tweaks(self, dry: bool) -> bool:
-        if dry or not self.restore_var.get():
+        if dry:
             return True
         self.bus.log("Создание точки восстановления системы (Checkpoint-Computer)…", Level.HEAD)
         self.bus.progress(None, "Создание точки восстановления… (может занять пару минут)")
@@ -2024,7 +3569,7 @@ class App(ctk.CTk):
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _start_tweak_apply(self) -> None:
+    def _start_tweak_apply(self, skip_confirm: bool = False, from_dashboard: bool = False) -> None:
         selected = [t.id for t in PERF_TWEAKS if t.id in self._tweak_selected]
         if not selected:
             messagebox.showinfo(__app_name__, "Отметьте хотя бы один твик для применения.")
@@ -2037,7 +3582,7 @@ class App(ctk.CTk):
                 "Перезапустите программу от имени администратора или включите симуляцию.",
             )
             return
-        if not dry:
+        if not dry and not skip_confirm:
             agg_count = sum(1 for tid in selected if PERF_TWEAKS_BY_ID[tid].level == "aggressive")
             ext_count = sum(1 for tid in selected if PERF_TWEAKS_BY_ID[tid].level == "extreme")
             warn_parts: list[str] = []
@@ -2063,6 +3608,14 @@ class App(ctk.CTk):
                 return
 
         self._tweak_cancel.clear()
+        self._dash_tweak_running = True
+        self._dash_tweak_total = len(selected)
+        if hasattr(self, "dash_opt_progress_wrap"):
+            self.dash_opt_progress_label.configure(
+                text=f"{'Симуляция' if dry else 'Применение'}: 0/{len(selected)}…"
+            )
+            self.dash_opt_progress_bar.set(0.0)
+            self.dash_opt_progress_wrap.grid(row=3, column=0, sticky="ew", padx=14, pady=(0, 8))
         self._set_busy(True, "Симуляция твиков…" if dry else "Применение твиков…")
         self._set_progress(0.0, "Подготовка…")
 
@@ -2197,7 +3750,7 @@ class App(ctk.CTk):
 
         if not self._custom_paths:
             if hasattr(self, "custom_total"):
-                self.custom_total.configure(text="Выбрано: 0 (0 Б)", text_color=C["muted"])
+                self.custom_total.configure(text="Выбрано: 0 (0 Б)", text_color=C["secondary"])
             return
 
         total_bytes = 0
@@ -2240,7 +3793,7 @@ class App(ctk.CTk):
         if hasattr(self, "custom_total"):
             self.custom_total.configure(
                 text=f"К удалению: {allowed_count} ({format_size(total_bytes)})",
-                text_color=C["tech"] if allowed_count else C["muted"],
+                text_color=C["tech"] if allowed_count else C["secondary"],
             )
 
     def _inspect_custom_paths_async(self, paths: list[str]) -> None:
@@ -2253,35 +3806,24 @@ class App(ctk.CTk):
     def _maybe_create_restore_point(self, description: str, dry: bool) -> bool:
         if dry or not self.restore_var.get():
             return True
-        try:
-            from ..core import restore as restore_mod
-        except ImportError:
-            self.bus.log("Модуль создания точек восстановления недоступен.", Level.WARN)
-            return True
-        fn = getattr(restore_mod, "create_restore_point", None)
-        if not callable(fn):
-            return True
         self.bus.log(f"Создание точки восстановления: {description}…", Level.HEAD)
         try:
-            res = fn(description)
-        except TypeError:
-            try:
-                res = fn()
-            except Exception as exc:
-                self.bus.log(f"Ошибка точки восстановления: {exc}", Level.ERROR)
-                return False
+            res = create_restore_point(
+                description=description,
+                dry_run=False,
+                bypass_limit=bool(self.bypass_var.get()),
+            )
+            if res.ok:
+                self.bus.log(res.message, Level.OK)
+                return True
+            if res.safe_to_continue:
+                self.bus.log(res.message, Level.WARN)
+                return True
+            self.bus.log(res.message, Level.ERROR)
+            return False
         except Exception as exc:
             self.bus.log(f"Ошибка точки восстановления: {exc}", Level.ERROR)
             return False
-        if isinstance(res, tuple):
-            ok = bool(res[0])
-            msg = str(res[1]) if len(res) > 1 else ""
-            self.bus.log(
-                msg or ("Точка восстановления создана." if ok else "Не удалось создать точку восстановления."),
-                Level.OK if ok else Level.ERROR,
-            )
-            return ok
-        return bool(res) if res is not None else True
 
     def _start_custom_remove(self) -> None:
         targets = [p for p in self._custom_paths if is_blacklisted(p) is None]
@@ -2315,7 +3857,7 @@ class App(ctk.CTk):
 
     # ================================================================ uninstaller tab
     def _reload_uninstaller(self) -> None:
-        self.uninst_info.configure(text="Загрузка списка программ…", text_color=C["muted"])
+        self.uninst_info.configure(text="Загрузка списка программ…", text_color=C["secondary"])
 
         def worker() -> None:
             try:
@@ -2349,8 +3891,13 @@ class App(ctk.CTk):
         self._uninst_by_iid.clear()
         self._uninst_row_frames.clear()
 
+        if TAB_UNINSTALLER in self._sidebar_btns:
+            self._sidebar_btns[TAB_UNINSTALLER].set_badge(
+                str(len(self._uninst_programs)) if self._uninst_programs else None
+            )
+
         if not self._uninst_filtered:
-            self.uninst_info.configure(text=f"Показано: 0 из {len(self._uninst_programs)}", text_color=C["muted"])
+            self.uninst_info.configure(text=f"Показано: 0 из {len(self._uninst_programs)}", text_color=C["secondary"])
             return
 
         selected_iid: Optional[str] = None
@@ -2424,7 +3971,7 @@ class App(ctk.CTk):
         dlg.grab_set()
         dlg.grid_columnconfigure(0, weight=1)
         dlg.grid_rowconfigure(1, weight=1)
-        _apply_windows_cyber_frame(dlg)
+        _apply_windows_frame(dlg)
 
         ctk.CTkLabel(
             dlg,
@@ -2435,16 +3982,18 @@ class App(ctk.CTk):
             justify="left",
             anchor="w",
             wraplength=640,
-        ).grid(row=0, column=0, sticky="w", padx=16, pady=(14, 8))
+        ).grid(row=0, column=0, sticky="w", padx=18, pady=(16, 8))
 
         scroll = ctk.CTkScrollableFrame(
             dlg,
-            fg_color=C["panel"],
-            corner_radius=0,
-            scrollbar_button_color=C["accent"],
-            scrollbar_button_hover_color=C["accent_hover"],
+            fg_color=C["card"],
+            corner_radius=theme.RADIUS_CARD,
+            border_width=1,
+            border_color=C["border"],
+            scrollbar_button_color="#3A3A48",
+            scrollbar_button_hover_color=C["accent"],
         )
-        scroll.grid(row=1, column=0, sticky="nsew", padx=16, pady=4)
+        scroll.grid(row=1, column=0, sticky="nsew", padx=18, pady=4)
         scroll.grid_columnconfigure(0, weight=1)
         _debounce_scrollable(scroll)
 
@@ -2460,11 +4009,12 @@ class App(ctk.CTk):
                 text_color=C["text"],
                 fg_color=C["err"],
                 hover_color=C["err_hover"],
+                corner_radius=6,
             )
-            cb.grid(row=idx, column=0, sticky="w", padx=10, pady=4)
+            cb.grid(row=idx, column=0, sticky="w", padx=12, pady=5)
 
         btn_bar = ctk.CTkFrame(dlg, fg_color="transparent")
-        btn_bar.grid(row=2, column=0, sticky="ew", padx=16, pady=12)
+        btn_bar.grid(row=2, column=0, sticky="ew", padx=18, pady=14)
         btn_bar.grid_columnconfigure(0, weight=1)
 
         def on_confirm() -> None:
@@ -2488,9 +4038,12 @@ class App(ctk.CTk):
             text="Отмена",
             width=120,
             height=36,
+            corner_radius=theme.RADIUS_BUTTON,
             font=font(12),
             fg_color=C["card"],
-            hover_color="#25203D",
+            hover_color=C["card_hover"],
+            border_width=1,
+            border_color=C["border"],
             command=dlg.destroy,
         ).grid(row=0, column=1, padx=(0, 8))
         ctk.CTkButton(
@@ -2498,6 +4051,7 @@ class App(ctk.CTk):
             text="Удалить выбранные остатки",
             width=220,
             height=36,
+            corner_radius=theme.RADIUS_BUTTON,
             font=font(12, "bold"),
             fg_color=C["err"],
             hover_color=C["err_hover"],
@@ -2533,6 +4087,8 @@ class App(ctk.CTk):
                 tags=(item.impact,),
             )
         self._update_startup_info()
+        if hasattr(self, "dash_startup_card"):
+            self._update_dashboard_cards()
 
     def _toggle_startup_iid(self, iid: str) -> None:
         if self._busy:
@@ -2596,11 +4152,11 @@ class App(ctk.CTk):
         elif kind == "analysis":
             row = self.rows.get(data["key"])
             if row:
-                row.set_size(format_size(data["bytes"]), C["tech"] if data["bytes"] else C["muted"])
+                row.set_size(format_size(data["bytes"]), C["tech"] if data["bytes"] else C["secondary"])
             elif data["key"] == "disk_cleaner":
                 self.disk_clean_total.configure(
                     text=f"Найдено: {format_size(data['bytes'])} ({data['files']} объектов)",
-                    text_color=C["tech"] if data["bytes"] else C["muted"],
+                    text_color=C["tech"] if data["bytes"] else C["secondary"],
                 )
         elif kind == "module_done":
             row = self.rows.get(data["key"])
@@ -2610,6 +4166,11 @@ class App(ctk.CTk):
                 row.set_size(label if data.get("success") else "с ошибками", color)
         elif kind == "startup_reload":
             self._reload_startup()
+        elif kind == "standby_done":
+            self._set_progress(1.0, "Готово")
+            self._set_busy(False)
+            self.summary_sub.configure(text=data["message"])
+            messagebox.showinfo(__app_name__, data["message"])
         elif kind == "custom_inspected":
             for insp in data["results"]:
                 self._custom_inspections[insp.path] = insp
@@ -2648,6 +4209,7 @@ class App(ctk.CTk):
             self._tweak_statuses = data["statuses"]
             self._render_tweaks_tree()
             self._update_tweak_detail(self._tweak_active_id)
+            self._update_dashboard_cards()
             applied_n = sum(1 for s in self._tweak_statuses.values() if s == "applied")
             self._set_progress(1.0, f"Анализ завершён: применено {applied_n} из {len(self._tweak_statuses)}")
             self._set_busy(False)
@@ -2655,10 +4217,18 @@ class App(ctk.CTk):
                 text=f"Твики оптимизации: применено {applied_n} из {len(self._tweak_statuses)}."
             )
         elif kind == "tweaks_done":
+            self._dash_tweak_running = False
+            if hasattr(self, "dash_opt_progress_wrap"):
+                if self._dash_opt_indeterminate:
+                    self.dash_opt_progress_bar.stop()
+                    self.dash_opt_progress_bar.configure(mode="determinate")
+                    self._dash_opt_indeterminate = False
+                self.dash_opt_progress_wrap.grid_remove()
             if data.get("statuses"):
                 self._tweak_statuses = data["statuses"]
                 self._render_tweaks_tree()
                 self._update_tweak_detail(self._tweak_active_id)
+            self._update_dashboard_cards()
             self._set_busy(False)
             if data.get("aborted"):
                 self._set_progress(0.0, "Операция отменена — ошибка точки восстановления")
@@ -2686,11 +4256,33 @@ class App(ctk.CTk):
         if text:
             self.status_label.configure(text=f"▸ {text}")
 
+        if self._dash_tweak_running and hasattr(self, "dash_opt_progress_bar"):
+            if value is None:
+                if not self._dash_opt_indeterminate:
+                    self.dash_opt_progress_bar.configure(mode="indeterminate")
+                    self.dash_opt_progress_bar.start()
+                    self._dash_opt_indeterminate = True
+                self.dash_opt_progress_label.configure(text=text or "Подготовка…")
+            else:
+                if self._dash_opt_indeterminate:
+                    self.dash_opt_progress_bar.stop()
+                    self.dash_opt_progress_bar.configure(mode="determinate")
+                    self._dash_opt_indeterminate = False
+                clamped = max(0.0, min(1.0, value))
+                self.dash_opt_progress_bar.set(clamped)
+                if self._dash_tweak_total > 0:
+                    step_n = int(round(clamped * self._dash_tweak_total))
+                    prefix = "Симуляция" if self.dry_var.get() else "Применение"
+                    self.dash_opt_progress_label.configure(text=f"{prefix}: {step_n}/{self._dash_tweak_total}…")
+                elif text:
+                    self.dash_opt_progress_label.configure(text=text)
+
     def _on_done(self, data: dict[str, Any]) -> None:
         self._set_progress(1.0 if not data.get("aborted") else 0.0, None)
         self._set_busy(False)
         mode = data.get("mode")
-        freed = format_size(data.get("freed", 0))
+        freed_bytes = int(data.get("freed", 0))
+        freed = format_size(freed_bytes)
         skipped = data.get("skipped", 0)
         hidden = f" (скрыто в окне: {self._hidden_skips}, см. файл лога)" if self._hidden_skips else ""
 
@@ -2698,10 +4290,12 @@ class App(ctk.CTk):
             text = f"Найдено: {freed}"
             if self._analysis_group == "disk_clean":
                 self.disk_clean_total.configure(text=text, text_color=C["tech"])
+            elif self._analysis_group == "deep":
+                self.deep_total.configure(text=text, text_color=C["tech"])
             else:
-                (self.deep_total if self._analysis_group == "deep" else self.std_total).configure(
-                    text=text, text_color=C["tech"]
-                )
+                self.std_total.configure(text=text, text_color=C["tech"])
+                self._last_junk_bytes = freed_bytes
+                self._update_dashboard_cards()
             self.status_label.configure(text="▸ Анализ завершён")
             self.summary_sub.configure(
                 text=f"Анализ за {data.get('seconds', 0):.0f} с. Недоступных объектов: {skipped}{hidden}"
@@ -2717,11 +4311,14 @@ class App(ctk.CTk):
             )
             return
 
-        prefix = "[Симуляция] Можно освободить" if data.get("dry_run") else "Освобождено места"
+        prefix = "[Симуляция] Можно освободить" if data.get("dry_run") else "Освобождено"
         self.summary_label.configure(
-            text=f"{prefix}: {freed}  |  Оптимизировано модулей: {data.get('modules_ok', 0)}",
+            text=f"{prefix}: {freed}  •  Модулей: {data.get('modules_ok', 0)}",
             text_color=C["warn"] if data.get("dry_run") else C["ok"],
         )
+        if not data.get("cancelled"):
+            self._last_junk_bytes = 0
+            self._update_dashboard_cards()
         self.summary_sub.configure(
             text=f"Время: {data.get('seconds', 0):.0f} с. "
             f"Пропущено заблокированных файлов: {skipped}{hidden}"
@@ -2735,6 +4332,7 @@ class App(ctk.CTk):
         )
 
     def _flush_log(self, batch: list[dict[str, Any]]) -> None:
+        """Записывает события в буфер терминала всегда — даже когда консоль скрыта."""
         if not batch:
             return
         show_skips = bool(self.show_skips_var.get())
